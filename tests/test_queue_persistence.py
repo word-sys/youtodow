@@ -1,11 +1,13 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QSettings
-from PyQt6.QtWidgets import QApplication, QListWidgetItem
+from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMessageBox
 
 from ytdownloader.ui.main_window import MainWindow
 
@@ -42,6 +44,7 @@ class QueuePersistenceTests(unittest.TestCase):
                 "extension": "mp4",
                 "merge_output_format": None,
                 "source_extensions": ["mp4"],
+                "estimated_size": 1024,
             },
             "download_path": tempfile.gettempdir(),
             "output_format": "VIDEO",
@@ -73,6 +76,10 @@ class QueuePersistenceTests(unittest.TestCase):
             ["Queued", "Failed"],
         )
         self.assertEqual(restored_window.queue_list.count(), 2)
+        self.assertEqual(
+            restored_window.download_queue[0]["option"]["estimated_size"],
+            1024,
+        )
         self.assertTrue(restored_window.retry_failed_button.isEnabled())
         restored_window.close()
 
@@ -149,6 +156,91 @@ class QueuePersistenceTests(unittest.TestCase):
         self.assertEqual(job["status"], "Finalizing")
         self.assertEqual(window.progress_bar.maximum(), 100)
         self.assertEqual(window.progress_bar.value(), 99)
+        window.close()
+
+    def test_destination_preflight_prompts_when_estimate_exceeds_free_space(self):
+        window = self.make_window()
+        job = self.make_job()
+        job["option"]["estimated_size"] = 2048
+        window.download_queue.append(job)
+        window.queue_list.addItem(job["item"])
+
+        with patch(
+            "ytdownloader.ui.main_window.shutil.disk_usage",
+            return_value=SimpleNamespace(free=1024),
+        ), patch.object(
+            QMessageBox,
+            "question",
+            return_value=QMessageBox.StandardButton.No,
+        ) as question:
+            self.assertFalse(window._validate_download_destination(job))
+
+        question.assert_called_once()
+        self.assertEqual(job["status"], "Failed")
+        self.assertIn("exceeds free", job["error"])
+        window.close()
+
+    def test_destination_preflight_allows_user_override_of_low_space_warning(self):
+        window = self.make_window()
+        job = self.make_job()
+        job["option"]["estimated_size"] = 2048
+
+        with patch(
+            "ytdownloader.ui.main_window.shutil.disk_usage",
+            return_value=SimpleNamespace(free=1024),
+        ), patch.object(
+            QMessageBox,
+            "question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            self.assertTrue(window._validate_download_destination(job))
+
+        self.assertEqual(job["status"], "Queued")
+        window.close()
+
+    def test_destination_preflight_skips_space_warning_without_estimate(self):
+        window = self.make_window()
+        job = self.make_job()
+        job["option"].pop("estimated_size")
+
+        with patch(
+            "ytdownloader.ui.main_window.shutil.disk_usage",
+            return_value=SimpleNamespace(free=0),
+        ), patch.object(QMessageBox, "question") as question:
+            self.assertTrue(window._validate_download_destination(job))
+
+        question.assert_not_called()
+        window.close()
+
+    def test_destination_preflight_fails_for_unwritable_directory(self):
+        window = self.make_window()
+        job = self.make_job()
+        window.download_queue.append(job)
+        window.queue_list.addItem(job["item"])
+
+        with patch(
+            "ytdownloader.ui.main_window.tempfile.TemporaryFile",
+            side_effect=PermissionError("read-only"),
+        ):
+            self.assertFalse(window._validate_download_destination(job))
+
+        self.assertEqual(job["status"], "Failed")
+        self.assertIn("not writable", job["error"])
+        window.close()
+
+    def test_destination_preflight_creates_missing_directory(self):
+        window = self.make_window()
+        with tempfile.TemporaryDirectory() as parent:
+            destination = os.path.join(parent, "new-download-folder")
+            job = self.make_job()
+            job["download_path"] = destination
+            with patch(
+                "ytdownloader.ui.main_window.shutil.disk_usage",
+                return_value=SimpleNamespace(free=4096),
+            ):
+                self.assertTrue(window._validate_download_destination(job))
+
+            self.assertTrue(os.path.isdir(destination))
         window.close()
 
 

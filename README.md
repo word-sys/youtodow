@@ -26,6 +26,8 @@ Paste a video URL and fetch its available formats. **Best available video** list
 
 Add one or more selections to the download queue, then start the queue. During downloads, the active item shows progress, speed, and ETA. The progress bar switches to an indeterminate busy indicator during FFmpeg merging or MP3 conversion instead of implying a precise percentage. **Cancel Current** stops the active transfer and continues with the remaining queue. Select failed entries and choose **Retry Selected**, or use **Retry All Failed**. Partial download files are cleaned up after an error or cancellation; FFmpeg post-processing runs to completion once started.
 
+Before each job, the app checks that its destination folder can be written to. If a format has a size estimate and free space is below that estimate, it warns you and lets you continue or retry after freeing space; estimates are approximate and processing may need additional temporary space.
+
 The app remembers the download folder, format, filename template, and last compatible quality on this computer. The queue is saved in local application settings between launches: queued and failed items are restored, and any item that was active when the app closed is marked failed so it can be retried. Browser cookie contents are never saved. The template supports `{title}` and `{id}`; the media extension is added automatically. If a target file already exists, choose **Overwrite**, **Rename**, or **Skip** before that item starts.
 
 Audio bitrate describes the source stream; MP3 conversion cannot restore quality that was not present in the source.

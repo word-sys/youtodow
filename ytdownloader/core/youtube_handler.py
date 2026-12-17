@@ -160,6 +160,7 @@ def _get_stream_options(info):
             "extension": best_output_extension,
             "merge_output_format": best_merge_extension,
             "source_extensions": best_source_extensions,
+            "estimated_size": best_size,
             "sort": (height, fps, bitrate),
         }
         best_key = (height, fps, extension, video_codec)
@@ -195,6 +196,7 @@ def _get_stream_options(info):
             "extension": "mp4",
             "merge_output_format": "mp4" if not has_audio else None,
             "source_extensions": mp4_source_extensions,
+            "estimated_size": mp4_size,
             "sort": (height, fps, bitrate),
         }
         mp4_key = (height, fps, video_codec)
@@ -221,12 +223,14 @@ def _get_stream_options(info):
             continue
         seen_audio.add(key)
         codec = _codec_name(media_format.get("acodec"))
+        audio_size = _estimated_size(media_format, duration)
         audio_options.append(
             {
                 "label": f"{bitrate:g} kbps - {codec} / {extension.upper()}",
                 "format": media_format["format_id"],
                 "extension": extension,
                 "source_extensions": [extension],
+                "estimated_size": audio_size,
             }
         )
 

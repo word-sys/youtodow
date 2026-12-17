@@ -1,4 +1,7 @@
+import math
 import os
+import shutil
+import tempfile
 
 from PyQt6.QtCore import QSettings, QSize
 from PyQt6.QtWidgets import (
@@ -231,6 +234,7 @@ class MainWindow(QMainWindow):
                     "extension",
                     "merge_output_format",
                     "source_extensions",
+                    "estimated_size",
                 )
                 if key in option
             },
@@ -273,6 +277,7 @@ class MainWindow(QMainWindow):
             "Downloading",
             "Merging",
             "Converting",
+            "Finalizing",
             "Cancelling",
             "Completed",
             "Failed",
@@ -329,6 +334,19 @@ class MainWindow(QMainWindow):
                 invalid_entries = True
                 continue
 
+            estimated_size = option.get("estimated_size")
+            if estimated_size is not None and (
+                isinstance(estimated_size, bool)
+                or not isinstance(estimated_size, (int, float))
+                or (
+                    isinstance(estimated_size, float)
+                    and not math.isfinite(estimated_size)
+                )
+                or estimated_size < 0
+            ):
+                invalid_entries = True
+                continue
+
             progress = saved_job.get("progress", 0)
             if not isinstance(progress, int) or not 0 <= progress <= 100:
                 invalid_entries = True
@@ -336,7 +354,13 @@ class MainWindow(QMainWindow):
 
             restored_status = status
             error = saved_job.get("error", "")
-            if status in {"Downloading", "Merging", "Converting", "Cancelling"}:
+            if status in {
+                "Downloading",
+                "Merging",
+                "Converting",
+                "Finalizing",
+                "Cancelling",
+            }:
                 restored_status = "Failed"
                 error = "Interrupted when the app closed. Retry this download to continue."
                 progress = 0
@@ -350,6 +374,8 @@ class MainWindow(QMainWindow):
             if "label" not in restored_option:
                 restored_option["label"] = saved_job["quality"]
             restored_option["source_extensions"] = list(source_extensions)
+            if estimated_size is not None:
+                restored_option["estimated_size"] = estimated_size
             job = {
                 "url": saved_job["url"],
                 "option": restored_option,
@@ -703,6 +729,52 @@ class MainWindow(QMainWindow):
         self._update_queue_item(job)
         return False
 
+    @staticmethod
+    def _format_bytes(size):
+        value = float(size)
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if value < 1024 or unit == "TiB":
+                return f"{value:.1f} {unit}"
+            value /= 1024
+
+    def _validate_download_destination(self, job):
+        directory = job["download_path"]
+        try:
+            os.makedirs(directory, exist_ok=True)
+            with tempfile.TemporaryFile(dir=directory):
+                pass
+            free_bytes = shutil.disk_usage(directory).free
+        except OSError as error:
+            job["status"] = "Failed"
+            job["error"] = f"Download folder is unavailable or not writable: {error}"
+            self._update_queue_item(job)
+            self.statusBar().showMessage(job["error"])
+            return False
+
+        estimated_size = job["option"].get("estimated_size")
+        if estimated_size is not None and free_bytes < estimated_size:
+            answer = QMessageBox.question(
+                self,
+                "Low disk space",
+                (
+                    f"This download is estimated at "
+                    f"{self._format_bytes(estimated_size)}, but the destination has "
+                    f"{self._format_bytes(free_bytes)} free. Temporary processing "
+                    "space may also be needed. Continue anyway?"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                job["status"] = "Failed"
+                job["error"] = (
+                    "Download not started because estimated size exceeds free "
+                    "destination space."
+                )
+                self._update_queue_item(job)
+                return False
+        return True
+
     def _start_next_queue_item(self):
         job = None
         while job is None:
@@ -712,7 +784,10 @@ class MainWindow(QMainWindow):
             )
             if next_job is None:
                 break
-            if self._resolve_existing_output(next_job):
+            if (
+                self._resolve_existing_output(next_job)
+                and self._validate_download_destination(next_job)
+            ):
                 job = next_job
         if job is None:
             self.current_queue_item = None

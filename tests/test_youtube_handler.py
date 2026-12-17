@@ -54,10 +54,12 @@ class StreamOptionTests(unittest.TestCase):
         self.assertEqual(best_options[0]["format"], "webm-2160+bestaudio[ext=webm]")
         self.assertEqual(best_options[0]["extension"], "webm")
         self.assertEqual(best_options[0]["merge_output_format"], "webm")
+        self.assertEqual(best_options[0]["estimated_size"], 1230 * 1024**2)
         self.assertEqual(len(mp4_options), 1)
         self.assertIn("1080p", mp4_options[0]["label"])
         self.assertEqual(mp4_options[0]["extension"], "mp4")
         self.assertEqual(mp4_options[0]["merge_output_format"], "mp4")
+        self.assertEqual(mp4_options[0]["estimated_size"], 420 * 1024**2)
 
     def test_mp4_compatibility_excludes_non_h264_video(self):
         info = {
