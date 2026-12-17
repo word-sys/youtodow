@@ -95,6 +95,10 @@ class DownloadWorkerTests(unittest.TestCase):
                         worker.run()
 
                 self.assertIn(expected_status, statuses)
+                self.assertIn(
+                    "Post-processing complete; finalizing output...",
+                    statuses,
+                )
 
     def test_failed_download_removes_its_partial_files_only(self):
         option = {"format": "audio-format", "extension": "m4a"}

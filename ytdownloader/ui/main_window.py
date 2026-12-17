@@ -727,6 +727,8 @@ class MainWindow(QMainWindow):
         job["progress"] = 0
         job["speed"] = ""
         job["eta"] = ""
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFormat("%p%")
         self.progress_bar.setValue(0)
         self._update_queue_item(job)
         self._update_queue_controls()
@@ -792,7 +794,7 @@ class MainWindow(QMainWindow):
 
     def _update_queue_item(self, job, persist=True):
         details = [job["status"]]
-        if job["status"] in ("Downloading", "Merging", "Converting"):
+        if job["status"] == "Downloading":
             details.append(f"{job['progress']}%")
             if job["speed"]:
                 details.append(job["speed"])
@@ -832,6 +834,11 @@ class MainWindow(QMainWindow):
         )
 
     def on_download_progress(self, percentage, speed, eta):
+        if self.current_queue_item and self.current_queue_item["status"] in (
+            "Merging",
+            "Converting",
+        ):
+            return
         self.progress_bar.setValue(percentage)
         if self.current_queue_item:
             self.current_queue_item["progress"] = percentage
@@ -845,8 +852,17 @@ class MainWindow(QMainWindow):
             lower_message = message.lower()
             if "merging video and audio" in lower_message:
                 self.current_queue_item["status"] = "Merging"
+                self.progress_bar.setRange(0, 0)
+                self.progress_bar.setFormat("Merging video and audio...")
             elif "converting audio to mp3" in lower_message:
                 self.current_queue_item["status"] = "Converting"
+                self.progress_bar.setRange(0, 0)
+                self.progress_bar.setFormat("Converting audio to MP3...")
+            elif "post-processing complete" in lower_message:
+                self.current_queue_item["status"] = "Finalizing"
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setFormat("%p%")
+                self.progress_bar.setValue(99)
             else:
                 return
             self.current_queue_item["speed"] = ""
@@ -860,10 +876,15 @@ class MainWindow(QMainWindow):
             self.current_queue_item["speed"] = ""
             self.current_queue_item["eta"] = ""
             self._update_queue_item(self.current_queue_item)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFormat("%p%")
         self.progress_bar.setValue(100)
         self.statusBar().showMessage(f"Saved '{original_title}' to {filepath}")
 
     def on_download_error(self, error_message):
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFormat("%p%")
+        self.progress_bar.setValue(0)
         if self.current_queue_item:
             self.current_queue_item["status"] = "Failed"
             self.current_queue_item["error"] = error_message
@@ -872,6 +893,9 @@ class MainWindow(QMainWindow):
         self._update_queue_controls()
 
     def on_download_cancelled(self):
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setFormat("%p%")
+        self.progress_bar.setValue(0)
         if self.current_queue_item:
             self.current_queue_item["status"] = "Cancelled"
             self._update_queue_item(self.current_queue_item)

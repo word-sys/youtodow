@@ -129,6 +129,28 @@ class QueuePersistenceTests(unittest.TestCase):
         self.assertEqual([job["status"] for job in jobs], ["Queued", "Queued"])
         window.close()
 
+    def test_ffmpeg_stages_use_indeterminate_progress(self):
+        window = self.make_window()
+        job = self.make_job("Downloading")
+        window.current_queue_item = job
+        window.queue_list.addItem(job["item"])
+
+        window.on_download_status("Merging video and audio with FFmpeg...")
+        self.assertEqual(job["status"], "Merging")
+        self.assertEqual(window.progress_bar.minimum(), 0)
+        self.assertEqual(window.progress_bar.maximum(), 0)
+        self.assertIn("Merging", job["item"].text())
+        self.assertNotIn("%", job["item"].text())
+
+        window.on_download_progress(96, "", "")
+        self.assertEqual(window.progress_bar.maximum(), 0)
+
+        window.on_download_status("Post-processing complete; finalizing output...")
+        self.assertEqual(job["status"], "Finalizing")
+        self.assertEqual(window.progress_bar.maximum(), 100)
+        self.assertEqual(window.progress_bar.value(), 99)
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

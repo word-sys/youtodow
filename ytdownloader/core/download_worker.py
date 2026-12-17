@@ -207,6 +207,9 @@ class DownloadWorkerThread(QThread):
             elif status == "finished" and (
                 "merger" in name or "extractaudio" in name
             ):
+                self.status_updated.emit(
+                    "Post-processing complete; finalizing output..."
+                )
                 self.progress_updated.emit(99, "", "")
 
         options = {
