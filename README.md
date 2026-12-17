@@ -5,7 +5,7 @@ A small desktop app for downloading a single YouTube video or its audio. Choose 
 ## Requirements
 
 - Python 3.10 or newer
-- FFmpeg on your `PATH` for combining high-resolution video/audio streams and converting to MP3. MP4 downloads that already include audio do not need FFmpeg.
+- FFmpeg on your `PATH` for combining separate video/audio streams and converting to MP3. Downloads that already include audio do not need FFmpeg.
 
 ## Install and run
 
@@ -24,12 +24,12 @@ If format fetching still returns no streams, update yt-dlp in the app's Python e
 
 Paste a video URL and fetch its available formats. **Best available video** lists the available codecs and containers, keeps the source container when it supports the best audio stream, and uses MKV when a fallback container is needed. **MP4 compatible video** offers H.264 MP4 formats. **Original audio** downloads the selected M4A or Opus stream without re-encoding. **MP3 audio** converts the selected source stream to MP3. Options are ordered highest-first and include an estimated file size when format metadata permits.
 
-Add one or more selections to the download queue, then start the queue. The active item shows progress, speed, and ETA. **Cancel Current** stops the active transfer and continues with the remaining queue. Merging or MP3 conversion runs to completion once processing has started; failed items stay in the list and can be retried.
+Add one or more selections to the download queue, then start the queue. The active item shows progress, speed, and ETA. **Cancel Current** stops the active transfer and continues with the remaining queue. Queue status distinguishes downloading, merging video and audio, and converting to MP3. FFmpeg post-processing runs to completion once started; failed items stay in the list and can be retried.
 
 The app remembers the download folder, format, filename template, and last compatible quality on this computer. The template supports `{title}` and `{id}`; the media extension is added automatically. If a target file already exists, choose **Overwrite**, **Rename**, or **Skip** before that item starts.
 
 Audio bitrate describes the source stream; MP3 conversion cannot restore quality that was not present in the source.
 
-FFmpeg is an optional system dependency: install it using your operating system's package manager and ensure the `ffmpeg` executable is on `PATH`. If it is unavailable, the app reports an error when a selected format needs merging or conversion.
+FFmpeg is an optional system dependency. The app warns when a selected format needs merging or MP3 conversion but FFmpeg is unavailable. Install FFmpeg using your operating system's package manager, ensure the `ffmpeg` executable is on `PATH`, then retry the download.
 
 Use the app only for content you are authorized to download, and follow the applicable platform terms and copyright laws.

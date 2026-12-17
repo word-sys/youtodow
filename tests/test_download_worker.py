@@ -7,6 +7,94 @@ from ytdownloader.core.download_worker import DownloadWorkerThread
 
 
 class DownloadWorkerTests(unittest.TestCase):
+    def test_missing_ffmpeg_fails_before_download_with_install_guidance(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            "/tmp",
+            "MP3",
+            "example",
+        )
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=False,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL"
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("required for MP3 conversion", errors[0])
+        self.assertIn("`ffmpeg` executable is on your PATH", errors[0])
+        youtube_dl.assert_not_called()
+
+    def test_postprocessor_status_distinguishes_merge_and_conversion(self):
+        cases = (
+            (
+                "VIDEO",
+                {
+                    "format": "video+bestaudio",
+                    "extension": "mkv",
+                    "merge_output_format": "mkv",
+                },
+                "FFmpegMerger",
+                "Merging video and audio with FFmpeg...",
+            ),
+            (
+                "MP3",
+                {"format": "audio-format", "extension": "m4a"},
+                "FFmpegExtractAudio",
+                "Converting audio to MP3 with FFmpeg...",
+            ),
+        )
+
+        for output_format, option, postprocessor, expected_status in cases:
+            with self.subTest(output_format=output_format):
+                downloader = MagicMock()
+                downloader.__enter__.return_value = downloader
+                statuses = []
+                with tempfile.TemporaryDirectory() as output_directory:
+                    worker = DownloadWorkerThread(
+                        "https://example.test/video",
+                        option,
+                        output_directory,
+                        output_format,
+                        "example",
+                    )
+                    worker.status_updated.connect(statuses.append)
+
+                    with patch(
+                        "ytdownloader.core.download_worker.ffmpeg_available",
+                        return_value=True,
+                    ), patch(
+                        "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+                        return_value=downloader,
+                    ) as youtube_dl:
+                        def run_postprocessor(urls):
+                            hook = youtube_dl.call_args.args[0][
+                                "postprocessor_hooks"
+                            ][0]
+                            hook(
+                                {
+                                    "status": "started",
+                                    "postprocessor": postprocessor,
+                                }
+                            )
+                            hook(
+                                {
+                                    "status": "finished",
+                                    "postprocessor": postprocessor,
+                                }
+                            )
+
+                        downloader.download.side_effect = run_postprocessor
+                        worker.run()
+
+                self.assertIn(expected_status, statuses)
+
     def test_video_output_uses_selected_container_and_merge_format(self):
         option = {
             "format": "video+bestaudio[ext=webm]",

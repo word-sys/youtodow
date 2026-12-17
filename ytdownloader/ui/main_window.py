@@ -19,7 +19,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.download_worker import DownloadWorkerThread, InfoFetcherThread
+from ..core.download_worker import (
+    DownloadWorkerThread,
+    InfoFetcherThread,
+    ffmpeg_available,
+    ffmpeg_missing_message,
+    ffmpeg_requirement,
+)
 from ..utils.file_helper import format_filename, sanitize_filename
 
 
@@ -95,6 +101,9 @@ class MainWindow(QMainWindow):
         self.quality_combobox = QComboBox()
         self.quality_combobox.addItem("--- Fetch video first ---")
         self.quality_combobox.setEnabled(False)
+        self.ffmpeg_status_label = QLabel()
+        self.ffmpeg_status_label.setWordWrap(True)
+        self.ffmpeg_status_label.hide()
 
         self.path_label = QLabel("Download to:")
         self.path_input = QLineEdit()
@@ -149,6 +158,7 @@ class MainWindow(QMainWindow):
         quality_layout.addWidget(self.quality_combobox)
         options_layout.addLayout(quality_layout)
         self.main_layout.addLayout(options_layout)
+        self.main_layout.addWidget(self.ffmpeg_status_label)
         self.main_layout.addSpacing(15)
 
         path_layout = QHBoxLayout()
@@ -173,6 +183,7 @@ class MainWindow(QMainWindow):
         self.fetch_button.clicked.connect(self.on_fetch_info_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
+        self.quality_combobox.currentIndexChanged.connect(self._update_ffmpeg_status)
         self.format_combobox.activated.connect(self._save_format_preference)
         self.quality_combobox.activated.connect(self._save_quality_preference)
         self.filename_template_input.textChanged.connect(self._save_filename_template)
@@ -349,7 +360,24 @@ class MainWindow(QMainWindow):
                 self.quality_combobox.addItem(option["label"], option)
             self.quality_combobox.setEnabled(True)
             self._restore_quality_preference(format_mode)
+        self._update_ffmpeg_status()
         self._update_queue_controls()
+
+    def _update_ffmpeg_status(self, *_):
+        option = self.quality_combobox.currentData()
+        format_mode = self.format_combobox.currentData()
+        output_format = "MP3" if format_mode == "mp3" else "VIDEO"
+        requirement = (
+            ffmpeg_requirement(output_format, option)
+            if isinstance(option, dict)
+            else None
+        )
+        if requirement and not ffmpeg_available():
+            self.ffmpeg_status_label.setText(ffmpeg_missing_message(requirement))
+            self.ffmpeg_status_label.show()
+        else:
+            self.ffmpeg_status_label.clear()
+            self.ffmpeg_status_label.hide()
 
     def _selected_cookie_browser(self):
         if not self.cookies_checkbox.isChecked():
@@ -573,7 +601,7 @@ class MainWindow(QMainWindow):
 
     def _update_queue_item(self, job):
         details = [job["status"]]
-        if job["status"] in ("Downloading", "Processing"):
+        if job["status"] in ("Downloading", "Merging", "Converting"):
             details.append(f"{job['progress']}%")
             if job["speed"]:
                 details.append(job["speed"])
@@ -613,11 +641,14 @@ class MainWindow(QMainWindow):
 
     def on_download_status(self, message):
         self.statusBar().showMessage(message)
-        if (
-            self.current_queue_item
-            and "processing output" in message.lower()
-        ):
-            self.current_queue_item["status"] = "Processing"
+        if self.current_queue_item:
+            lower_message = message.lower()
+            if "merging video and audio" in lower_message:
+                self.current_queue_item["status"] = "Merging"
+            elif "converting audio to mp3" in lower_message:
+                self.current_queue_item["status"] = "Converting"
+            else:
+                return
             self.current_queue_item["speed"] = ""
             self.current_queue_item["eta"] = ""
             self._update_queue_item(self.current_queue_item)

@@ -1,7 +1,27 @@
 import os
+import shutil
 
 import yt_dlp
 from PyQt6.QtCore import QThread, pyqtSignal
+
+
+def ffmpeg_requirement(output_format, format_option):
+    if output_format.upper() == "MP3":
+        return "MP3 conversion"
+    if format_option.get("merge_output_format"):
+        return "merging separate video and audio streams"
+    return None
+
+
+def ffmpeg_available():
+    return shutil.which("ffmpeg") is not None
+
+
+def ffmpeg_missing_message(requirement):
+    return (
+        f"FFmpeg is required for {requirement}. Install FFmpeg, ensure the "
+        "`ffmpeg` executable is on your PATH, then retry."
+    )
 
 
 def _format_speed(speed):
@@ -89,6 +109,11 @@ class DownloadWorkerThread(QThread):
             self.download_cancelled.emit()
             return
 
+        requirement = ffmpeg_requirement(self.output_format, self.format_option)
+        if requirement and not ffmpeg_available():
+            self.error_occurred.emit(ffmpeg_missing_message(requirement))
+            return
+
         output_template = os.path.join(
             self.download_path,
             f"{self.filename_base}.%(ext)s",
@@ -121,8 +146,23 @@ class DownloadWorkerThread(QThread):
                     _format_eta(progress.get("eta")),
                 )
             elif progress.get("status") == "finished":
-                self.status_updated.emit("Download finished; processing output...")
                 self.progress_updated.emit(95, "", "")
+
+        def postprocessor_hook(processor):
+            name = processor.get("postprocessor", "").lower()
+            status = processor.get("status")
+            if status == "started":
+                if "merger" in name:
+                    self.status_updated.emit("Merging video and audio with FFmpeg...")
+                elif "extractaudio" in name:
+                    self.status_updated.emit("Converting audio to MP3 with FFmpeg...")
+                else:
+                    return
+                self.progress_updated.emit(96, "", "")
+            elif status == "finished" and (
+                "merger" in name or "extractaudio" in name
+            ):
+                self.progress_updated.emit(99, "", "")
 
         options = {
             "format": self.format_option["format"],
@@ -132,6 +172,7 @@ class DownloadWorkerThread(QThread):
             "noplaylist": True,
             "overwrites": self.overwrite,
             "progress_hooks": [progress_hook],
+            "postprocessor_hooks": [postprocessor_hook],
         }
         if self.cookies_browser:
             options["cookiesfrombrowser"] = (self.cookies_browser,)
