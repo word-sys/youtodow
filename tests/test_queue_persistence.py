@@ -164,6 +164,42 @@ class QueuePersistenceTests(unittest.TestCase):
         self.assertEqual([job["status"] for job in jobs], ["Queued", "Queued"])
         window.close()
 
+    def test_queue_empty_state_and_action_availability(self):
+        window = self.make_window()
+        self.assertIs(window.queue_stack.currentWidget(), window.queue_empty_label)
+        self.assertIn("Add a video above", window.queue_empty_label.text())
+        self.assertEqual(window.queue_summary_label.text(), "Nothing queued yet")
+        self.assertFalse(window.start_queue_button.isEnabled())
+        self.assertFalse(window.retry_failed_button.isEnabled())
+        self.assertFalse(window.open_file_button.isEnabled())
+
+        queued_job = self.make_job()
+        window.download_queue.append(queued_job)
+        window.queue_list.addItem(queued_job["item"])
+        window._update_queue_item(queued_job)
+        window._update_queue_controls()
+        self.assertIs(window.queue_stack.currentWidget(), window.queue_list)
+        self.assertIn("1 download", window.queue_summary_label.text())
+        self.assertTrue(window.start_queue_button.isEnabled())
+        self.assertFalse(window.retry_failed_button.isEnabled())
+        self.assertFalse(window.open_file_button.isEnabled())
+
+        queued_job["status"] = "Failed"
+        queued_job["error"] = "Connection interrupted while retrieving the video."
+        window._update_queue_item(queued_job)
+        window._update_queue_controls()
+        self.assertIn("Connection interrupted", queued_job["item"].text())
+        self.assertIn(queued_job["error"], queued_job["item"].toolTip())
+        self.assertTrue(window.retry_failed_button.isEnabled())
+        queued_job["error"] = "Connection interrupted. " * 8
+        window._update_queue_item(queued_job)
+        self.assertTrue(queued_job["item"].text().endswith("..."))
+        self.assertIn(queued_job["error"], queued_job["item"].toolTip())
+        queued_job["item"].setSelected(True)
+        window._update_queue_controls()
+        self.assertTrue(window.retry_selected_button.isEnabled())
+        window.close()
+
     def test_ffmpeg_stages_use_indeterminate_progress(self):
         window = self.make_window()
         job = self.make_job("Downloading")

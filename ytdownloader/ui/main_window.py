@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QScrollArea,
     QStatusBar,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -241,14 +242,40 @@ class MainWindow(QMainWindow):
         self.queue_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
+        self.queue_list.setAccessibleName("Download queue")
+        self.queue_empty_label = QLabel(
+            "Add a video above, then choose Add to Queue."
+        )
+        self.queue_empty_label.setObjectName("emptyQueue")
+        self.queue_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.queue_empty_label.setWordWrap(True)
+        self.queue_empty_label.setAccessibleName("The download queue is empty")
+        self.queue_stack = QStackedWidget()
+        self.queue_stack.setMinimumHeight(90)
+        self.queue_stack.setMaximumHeight(140)
+        self.queue_stack.addWidget(self.queue_empty_label)
+        self.queue_stack.addWidget(self.queue_list)
+        self.queue_stack.setCurrentWidget(self.queue_empty_label)
+        self.queue_summary_label = QLabel("Nothing queued yet")
+        self.queue_summary_label.setObjectName("queueSummary")
+        self.queue_summary_label.setAccessibleName("Queue summary")
         self.add_to_queue_button = QPushButton("Add to Queue")
         self.start_queue_button = QPushButton("Start Queue")
         self.start_queue_button.setObjectName("primaryButton")
         self.cancel_current_button = QPushButton("Cancel Current")
+        self.cancel_current_button.setToolTip(
+            "Stop the current transfer; the queue will continue with the next item."
+        )
         self.retry_failed_button = QPushButton("Retry All Failed")
         self.retry_selected_button = QPushButton("Retry Selected")
+        self.retry_selected_button.setToolTip("Retry only selected failed downloads.")
+        self.retry_failed_button.setToolTip("Retry every failed download in the queue.")
         self.open_file_button = QPushButton("Open File")
         self.open_folder_button = QPushButton("Open Folder")
+        self.open_file_button.setToolTip("Open the selected completed download.")
+        self.open_folder_button.setToolTip(
+            "Open the folder containing the selected completed download."
+        )
         self.start_queue_button.setEnabled(False)
         self.cancel_current_button.setEnabled(False)
         self.retry_failed_button.setEnabled(False)
@@ -318,6 +345,8 @@ class MainWindow(QMainWindow):
             QLabel#fieldLabel { color: @muted@; font-weight: 600; }
             QLabel#sectionLabel { color: @text@; font-size: 14px; font-weight: 700; }
             QLabel#videoTitle { color: @text@; font-size: 15px; font-weight: 700; }
+            QLabel#queueSummary { color: @muted@; font-size: 12px; }
+            QLabel#emptyQueue { min-height: 60px; padding: 12px; color: @muted@; background: @muted_surface@; }
             QLineEdit, QComboBox, QListWidget {
                 min-height: 20px; padding: 6px 8px; color: @text@;
                 background: @surface@; border: 1px solid @border_dark@;
@@ -483,7 +512,8 @@ class MainWindow(QMainWindow):
         queue_layout = QVBoxLayout(queue_group)
         queue_layout.setContentsMargins(8, 10, 8, 6)
         queue_layout.setSpacing(8)
-        queue_layout.addWidget(self.queue_list, 1)
+        queue_layout.addWidget(self.queue_summary_label)
+        queue_layout.addWidget(self.queue_stack, 1)
 
         queue_controls = QHBoxLayout()
         queue_controls.addWidget(self.start_queue_button)
@@ -1522,6 +1552,11 @@ class MainWindow(QMainWindow):
                 details.append(job["speed"])
             if job["eta"]:
                 details.append(f"ETA {job['eta']}")
+        elif job["status"] == "Failed" and job["error"]:
+            error_summary = " ".join(job["error"].split())
+            if len(error_summary) > 90:
+                error_summary = error_summary[:87].rstrip() + "..."
+            details.append(error_summary)
         job["item"].setText(
             f"{job['filename']} | {job['quality']} | {' - '.join(details)}"
         )
@@ -1533,6 +1568,7 @@ class MainWindow(QMainWindow):
             self._persist_queue()
 
     def _update_queue_controls(self):
+        self._update_queue_presentation()
         self.add_to_queue_button.setEnabled(
             not self.queue_running and self._can_download()
         )
@@ -1560,6 +1596,21 @@ class MainWindow(QMainWindow):
         )
         self.open_file_button.setEnabled(not self.queue_running and selected_completed)
         self.open_folder_button.setEnabled(not self.queue_running and selected_completed)
+
+    def _update_queue_presentation(self):
+        if not self.download_queue:
+            self.queue_stack.setCurrentWidget(self.queue_empty_label)
+            self.queue_summary_label.setText("Nothing queued yet")
+            return
+
+        self.queue_stack.setCurrentWidget(self.queue_list)
+        queued = sum(job["status"] == "Queued" for job in self.download_queue)
+        failed = sum(job["status"] == "Failed" for job in self.download_queue)
+        count = len(self.download_queue)
+        noun = "download" if count == 1 else "downloads"
+        self.queue_summary_label.setText(
+            f"{count} {noun} · {queued} waiting · {failed} failed"
+        )
 
     def on_download_progress(self, percentage, speed, eta):
         if self.current_queue_item and self.current_queue_item["status"] in (
