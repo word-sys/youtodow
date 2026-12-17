@@ -6,6 +6,8 @@ permissions:
 on:
   push:
   pull_request:
+  release:
+    types: [published]
 
 jobs:
   tests:
@@ -23,6 +25,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+      - name: Install Qt runtime library
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libegl1
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Run tests
@@ -30,8 +36,28 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests
 
+  source-archive:
+    name: Archive matching source
+    needs: tests
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Build source archive
+        run: |
+          mkdir -p dist
+          version="$(cat VERSION)"
+          git archive --format=zip --prefix="YouToDow-$version-source/" \
+            --output="dist/YouToDow-$version-source.zip" HEAD
+      - name: Upload matching source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtodow-source-${{ github.run_number }}
+          path: dist/*-source.zip
+          if-no-files-found: error
+
   debian-package:
-    name: Build Debian package
+    name: Build Linux packages
     needs: tests
     runs-on: ubuntu-22.04
     steps:
@@ -41,11 +67,138 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install Qt runtime library
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libegl1
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt -r requirements-build.txt
       - name: Build package
         run: python packaging/build_deb.py
-      - name: Upload package artifact
+      - name: Download AppImageKit appimagetool
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+            --output /tmp/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool-x86_64.AppImage" \
+            | sha256sum --check
+          chmod +x /tmp/appimagetool-x86_64.AppImage
+      - name: Build AppImage
+        env:
+          APPIMAGETOOL: /tmp/appimagetool-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: python packaging/build_appimage.py
+      - name: Smoke-test AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          version="$(cat VERSION)"
+          expected="YouToDow $version"
+          actual="$(dist/YouToDow-$version-x86_64.AppImage --version)"
+          test "$actual" = "$expected"
+      - name: Verify AppImage license files
+        run: |
+          version="$(cat VERSION)"
+          mkdir -p "$RUNNER_TEMP/appimage-check"
+          cd "$RUNNER_TEMP/appimage-check"
+          "$GITHUB_WORKSPACE/dist/YouToDow-$version-x86_64.AppImage" --appimage-extract
+          test -f squashfs-root/usr/share/doc/youtodow/LICENSE
+          test -f squashfs-root/usr/share/doc/youtodow/THIRD_PARTY_NOTICES.md
+          test -n "$(find squashfs-root/usr/share/doc/youtodow/licenses -type f -print -quit)"
+      - name: Upload Linux package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: youtodow-deb-${{ github.run_number }}
-          path: dist/*.deb
+          name: youtodow-linux-${{ github.run_number }}
+          path: |
+            dist/*.deb
+            dist/*.AppImage
           if-no-files-found: error
+
+  windows-executable:
+    name: Build Windows executable
+    needs: tests
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Build executable
+        run: python packaging/build_windows_exe.py
+      - name: Smoke-test executable
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $package = "YouToDow-$version-windows-x64"
+          $destination = Join-Path $env:RUNNER_TEMP "youtodow-windows-check"
+          Expand-Archive "dist/$package.zip" $destination
+          $app = Join-Path $destination "$package/YouToDow.exe"
+          if (-not (Test-Path (Join-Path $destination "$package/LICENSE"))) {
+            throw "Project license missing from Windows package."
+          }
+          if (-not (Test-Path (Join-Path $destination "$package/THIRD_PARTY_NOTICES.md"))) {
+            throw "Third-party notices missing from Windows package."
+          }
+          if (-not (Get-ChildItem (Join-Path $destination "$package/licenses") -Filter LICENSE -Recurse)) {
+            throw "Bundled third-party license texts missing from Windows package."
+          }
+          if (-not (Get-ChildItem (Join-Path $destination $package) -Filter Qt6Core.dll -Recurse)) {
+            throw "Separate Qt runtime DLLs missing from Windows onedir package."
+          }
+          & $app --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows onedir package
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtodow-windows-${{ github.run_number }}
+          path: dist/*-windows-x64.zip
+          if-no-files-found: error
+
+  publish-release-assets:
+    name: Attach build artifacts to release
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs:
+      - source-archive
+      - debian-package
+      - windows-executable
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+      - name: Check release version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(cat VERSION)"
+          test "$RELEASE_TAG" = "v$version"
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: youtodow-linux-${{ github.run_number }}
+          path: dist
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: youtodow-windows-${{ github.run_number }}
+          path: dist
+      - name: Download matching source
+        uses: actions/download-artifact@v4
+        with:
+          name: youtodow-source-${{ github.run_number }}
+          path: dist
+      - name: Check release version and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(cat VERSION)"
+          test "$RELEASE_TAG" = "v$version"
+          test -n "$(find dist -maxdepth 1 -type f -print -quit)"
+          gh release upload "$RELEASE_TAG" dist/* --clobber

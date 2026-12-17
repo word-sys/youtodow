@@ -8,4 +8,8 @@
 - Custom stream selection, persistent download queue, retries, and progress.
 - Optional subtitles, metadata/artwork embedding, and system/light/dark themes.
 - Linux desktop launcher, application icon, and Debian package build.
-- GitHub Actions tests for Python 3.10 and 3.13, plus Debian package artifacts.
+- x86_64 AppImage packaging for portable Linux runs.
+- Windows onedir ZIP package, keeping Qt DLLs separately replaceable.
+- Bundled third-party license texts and a matching CI source archive.
+- Published GitHub Releases automatically receive all platform builds and source.
+- GitHub Actions tests for Python 3.10 and 3.13, plus Linux and Windows build artifacts.

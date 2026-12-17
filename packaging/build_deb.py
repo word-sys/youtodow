@@ -55,6 +55,10 @@ def build_package(version=None):
         )
         shutil.copy2(ROOT / "packaging/youtodow", bin_dir / "youtodow")
         shutil.copy2(ROOT / "LICENSE", doc_dir / "copyright")
+        shutil.copy2(
+            ROOT / "packaging/THIRD_PARTY_NOTICES.md",
+            doc_dir / "THIRD_PARTY_NOTICES.md",
+        )
         (bin_dir / "youtodow").chmod(0o755)
         (debian_dir / "control").write_text(
             f"""Package: youtodow

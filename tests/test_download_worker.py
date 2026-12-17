@@ -333,6 +333,9 @@ class DownloadWorkerTests(unittest.TestCase):
             )
 
             with patch(
+                "ytdownloader.core.download_worker.ffmpeg_available",
+                return_value=True,
+            ), patch(
                 "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
                 return_value=downloader,
             ) as youtube_dl:
