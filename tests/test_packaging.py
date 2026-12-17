@@ -22,6 +22,47 @@ WINDOWS_SPEC.loader.exec_module(windows_builder)
 
 
 class LicenseCollectionTests(unittest.TestCase):
+    def test_dependency_discovery_uses_metadata_without_packaging_library(self):
+        packages = [
+            type(
+                "DistributionStub",
+                (),
+                {
+                    "metadata": {"Name": name},
+                    "version": "1.0",
+                    "files": [],
+                    "requires": requires,
+                },
+            )()
+            for name, requires in (
+                ("PyQt6", ["installed-dep>=1"]),
+                ("PyQt6-Qt6", []),
+                ("PyQt6-sip", []),
+                ("yt-dlp", ["missing-extra; python_version < '3'"]),
+                ("PyInstaller", ["not-needed-at-runtime>=1"]),
+                ("installed-dep", []),
+            )
+        ]
+
+        with patch.object(
+            collect_licenses_module,
+            "distributions",
+            return_value=packages,
+        ):
+            included = collect_licenses_module._bundled_distributions()
+
+        self.assertEqual(
+            {package.metadata["Name"] for package in included},
+            {
+                "PyQt6",
+                "PyQt6-Qt6",
+                "PyQt6-sip",
+                "yt-dlp",
+                "PyInstaller",
+                "installed-dep",
+            },
+        )
+
     def test_collector_copies_project_notices_and_each_dependency_license(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             temporary_root = Path(temporary_dir)

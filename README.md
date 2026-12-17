@@ -22,6 +22,19 @@ Current version: **v0.1.0**.
   and are never saved by the app.
 - Filename templates, overwrite/rename/skip handling, and disk-space checks.
 
+## Screenshots
+
+<table>
+  <tr>
+    <th>Light theme</th>
+    <th>Dark theme</th>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshots/light.png" alt="YouToDow in light theme"></td>
+    <td><img src="assets/screenshots/dark.png" alt="YouToDow in dark theme"></td>
+  </tr>
+</table>
+
 ## Requirements
 
 - Python 3.10 or newer, PyQt6, and yt-dlp.

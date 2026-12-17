@@ -3,10 +3,8 @@ import re
 import shutil
 import sys
 import sysconfig
-from importlib.metadata import PackageNotFoundError, distribution
+from importlib.metadata import distributions
 from pathlib import Path
-
-from packaging.requirements import Requirement
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,69 +29,42 @@ OPTIONAL_YTDLP_DISTRIBUTIONS = (
 
 
 def _bundled_distributions():
-    pending = list(REQUIRED_DISTRIBUTIONS) + ["PyInstaller"]
-    included = {}
-    optional_names = {
-        name.lower().replace("_", "-")
-        for name in OPTIONAL_YTDLP_DISTRIBUTIONS
+    installed = {
+        re.sub(r"[-_.]+", "-", package.metadata["Name"]).lower(): package
+        for package in distributions()
+        if package.metadata.get("Name")
     }
+    required = (*REQUIRED_DISTRIBUTIONS, "PyInstaller")
+    pending = [
+        re.sub(r"[-_.]+", "-", name).lower()
+        for name in (*required, *OPTIONAL_YTDLP_DISTRIBUTIONS)
+    ]
+    included = {}
 
     while pending:
-        package_name = pending.pop()
-        normalized_name = package_name.lower().replace("_", "-")
+        normalized_name = pending.pop()
         if normalized_name in included:
             continue
-        try:
-            package = distribution(package_name)
-        except PackageNotFoundError:
-            if normalized_name in optional_names:
-                continue
-            raise RuntimeError(
-                f"Cannot collect licenses: {package_name} is not installed."
-            )
+        package = installed.get(normalized_name)
+        if package is None:
+            if normalized_name in {
+                re.sub(r"[-_.]+", "-", name).lower()
+                for name in required
+            }:
+                raise RuntimeError(
+                    f"Cannot collect licenses: {normalized_name} is not installed."
+                )
+            continue
 
         included[normalized_name] = package
         if normalized_name == "pyinstaller":
             continue
-        for requirement_text in package.requires or ():
-            requirement = Requirement(requirement_text)
-            if requirement.marker is None or requirement.marker.evaluate(
-                {"extra": ""}
-            ):
-                pending.append(requirement.name)
-
-    for package_name in OPTIONAL_YTDLP_DISTRIBUTIONS:
-        normalized_name = package_name.lower().replace("_", "-")
-        if normalized_name in included:
-            continue
-        try:
-            package = distribution(package_name)
-        except PackageNotFoundError:
-            continue
-        included[normalized_name] = package
-        for requirement_text in package.requires or ():
-            requirement = Requirement(requirement_text)
-            if requirement.marker is None or requirement.marker.evaluate(
-                {"extra": ""}
-            ):
-                pending.append(requirement.name)
-
-    while pending:
-        package_name = pending.pop()
-        normalized_name = package_name.lower().replace("_", "-")
-        if normalized_name in included:
-            continue
-        try:
-            package = distribution(package_name)
-        except PackageNotFoundError:
-            continue
-        included[normalized_name] = package
-        for requirement_text in package.requires or ():
-            requirement = Requirement(requirement_text)
-            if requirement.marker is None or requirement.marker.evaluate(
-                {"extra": ""}
-            ):
-                pending.append(requirement.name)
+        for requirement in package.requires or ():
+            match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+            if match:
+                pending.append(
+                    re.sub(r"[-_.]+", "-", match.group(1)).lower()
+                )
 
     return tuple(included.values())
 
