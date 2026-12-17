@@ -120,7 +120,7 @@ class StreamOptionTests(unittest.TestCase):
 
 
 class BrowserCookieTests(unittest.TestCase):
-    def test_browser_cookies_are_only_added_when_requested(self):
+    def test_browser_cookies_are_forwarded_to_info_fetch(self):
         downloader = MagicMock()
         downloader.__enter__.return_value = downloader
         downloader.extract_info.return_value = {
@@ -144,6 +144,7 @@ class BrowserCookieTests(unittest.TestCase):
 
         options = youtube_dl.call_args.args[0]
         self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
+        self.assertTrue(options["ignore_no_formats_error"])
         self.assertTrue(result["success"])
 
     def test_bot_verification_message_is_readable(self):
@@ -153,6 +154,20 @@ class BrowserCookieTests(unittest.TestCase):
 
         self.assertIn("Use browser cookies", message)
         self.assertNotIn("\x1b", message)
+
+    def test_empty_formats_return_actionable_error(self):
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.extract_info.return_value = {"title": "Unavailable", "formats": []}
+
+        with patch(
+            "ytdownloader.core.youtube_handler.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ):
+            result = get_video_info("https://example.test/video")
+
+        self.assertFalse(result["success"])
+        self.assertIn("update yt-dlp", result["error"])
 
 
 if __name__ == "__main__":

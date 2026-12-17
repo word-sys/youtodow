@@ -20,6 +20,8 @@ On Windows, activate the environment with `.venv\Scripts\activate` instead.
 
 If YouTube asks you to sign in or confirm that you're not a bot, sign in and complete any verification in your browser, then enable **Use browser cookies**, choose that browser, and fetch again. Cookies are read from the selected local browser only when this option is enabled and are not saved by the app. Close the browser first if its cookie database is locked.
 
+If format fetching still returns no streams, update yt-dlp in the app's Python environment with `python -m pip install --upgrade yt-dlp`, then retry.
+
 Paste a video URL and fetch its available formats. **Best available video** lists the available codecs and containers, keeps the source container when it supports the best audio stream, and uses MKV when a fallback container is needed. **MP4 compatible video** offers H.264 MP4 formats. **Original audio** downloads the selected M4A or Opus stream without re-encoding. **MP3 audio** converts the selected source stream to MP3. Options are ordered highest-first and include an estimated file size when format metadata permits.
 
 Add one or more selections to the download queue, then start the queue. The active item shows progress, speed, and ETA. **Cancel Current** stops the active transfer and continues with the remaining queue. Merging or MP3 conversion runs to completion once processing has started; failed items stay in the list and can be retried.

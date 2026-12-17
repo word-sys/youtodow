@@ -37,6 +37,7 @@ class DownloadWorkerTests(unittest.TestCase):
 
             options = youtube_dl.call_args.args[0]
             self.assertEqual(options["format"], option["format"])
+            self.assertNotIn("cookiesfrombrowser", options)
             self.assertEqual(options["merge_output_format"], "webm")
             self.assertEqual(
                 completed,

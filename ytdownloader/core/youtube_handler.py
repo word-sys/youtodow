@@ -229,7 +229,12 @@ def _get_stream_options(info):
 
 def get_video_info(url, cookies_browser=None):
     try:
-        options = {"quiet": True, "no_warnings": True, "noplaylist": True}
+        options = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "ignore_no_formats_error": True,
+        }
         if cookies_browser:
             options["cookiesfrombrowser"] = (cookies_browser,)
         with yt_dlp.YoutubeDL(
@@ -239,7 +244,14 @@ def get_video_info(url, cookies_browser=None):
 
         best_video_options, mp4_video_options, audio_options = _get_stream_options(info)
         if not best_video_options and not audio_options:
-            return {"success": False, "error": "No downloadable video or audio formats were found."}
+            return {
+                "success": False,
+                "error": (
+                    "No downloadable video or audio formats were returned. The video may "
+                    "be unavailable, or YouTube may require verification. Complete any "
+                    "verification in the selected browser and update yt-dlp before retrying."
+                ),
+            }
 
         return {
             "success": True,
