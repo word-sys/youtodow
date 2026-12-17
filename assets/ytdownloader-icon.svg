@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">YouToDow icon: Y with T inside D</title>
+  <g fill="#ac3231">
+    <rect x="20" y="52" width="24" height="18"/>
+    <rect x="92" y="52" width="24" height="18"/>
+    <rect x="32" y="70" width="24" height="12"/>
+    <rect x="80" y="70" width="24" height="12"/>
+    <rect x="44" y="82" width="24" height="12"/>
+    <rect x="68" y="82" width="24" height="12"/>
+    <rect x="56" y="94" width="24" height="12"/>
+    <rect x="56" y="106" width="24" height="90"/>
+  </g>
+  <path fill="#303030" fill-rule="evenodd" d="M128 52h60v12h24v12h12v96h-12v12h-24v12h-60z M152 76h24v12h12v12h12v48h-12v12h-12v12h-24z"/>
+  <g fill="#ac3231">
+    <rect x="158" y="100" width="36" height="12"/>
+    <rect x="170" y="112" width="12" height="36"/>
+  </g>
+</svg>

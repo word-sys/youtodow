@@ -1,4 +1,8 @@
-# YT Downloader
+# YouToDow
+
+<p align="center">
+  <img src="assets/ytdownloader-icon.svg" alt="YouToDow icon, with a T inside the D" width="128" height="128">
+</p>
 
 A small desktop app for downloading a single YouTube video or its audio. Choose best-available video formats, MP4-compatible video, original audio, or MP3 audio, then select a quality.
 

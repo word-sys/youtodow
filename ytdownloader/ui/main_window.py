@@ -81,7 +81,7 @@ class UrlLineEdit(QLineEdit):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("YT Downloader")
+        self.setWindowTitle("YouToDow")
         self.setObjectName("mainWindow")
         self.setMinimumSize(QSize(650, 560))
 
