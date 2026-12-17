@@ -6,12 +6,31 @@ import yt_dlp
 from PyQt6.QtCore import QThread, pyqtSignal
 
 
-def ffmpeg_requirement(output_format, format_option):
+def thumbnail_embedding_supported(output_format, format_option):
+    extension = (
+        "mp3"
+        if output_format.upper() == "MP3"
+        else format_option.get("extension", "").lower()
+    )
+    return extension in {"mp3", "mkv", "mp4", "m4a", "m4v", "mov"}
+
+
+def ffmpeg_requirement(
+    output_format,
+    format_option,
+    embed_thumbnail=False,
+    embed_metadata=False,
+):
+    requirements = []
     if output_format.upper() == "MP3":
-        return "MP3 conversion"
-    if format_option.get("merge_output_format"):
-        return "merging separate video and audio streams"
-    return None
+        requirements.append("MP3 conversion")
+    elif format_option.get("merge_output_format"):
+        requirements.append("merging separate video and audio streams")
+    if embed_thumbnail:
+        requirements.append("embedding the thumbnail")
+    if embed_metadata:
+        requirements.append("embedding metadata")
+    return " and ".join(requirements) or None
 
 
 def ffmpeg_available():
@@ -93,8 +112,9 @@ class DownloadWorkerThread(QThread):
         overwrite=False,
         download_subtitles=False,
         subtitle_language=None,
-        download_thumbnail=False,
+        embed_thumbnail=False,
         parent=None,
+        embed_metadata=False,
     ):
         super().__init__(parent)
         self.url = url
@@ -106,7 +126,8 @@ class DownloadWorkerThread(QThread):
         self.overwrite = overwrite
         self.download_subtitles = download_subtitles
         self.subtitle_language = subtitle_language
-        self.download_thumbnail = download_thumbnail
+        self.embed_thumbnail = embed_thumbnail
+        self.embed_metadata = embed_metadata
         self._is_running = True
         self._cancel_observed = False
 
@@ -116,7 +137,21 @@ class DownloadWorkerThread(QThread):
             self.download_cancelled.emit()
             return
 
-        requirement = ffmpeg_requirement(self.output_format, self.format_option)
+        if self.embed_thumbnail and not thumbnail_embedding_supported(
+            self.output_format,
+            self.format_option,
+        ):
+            self.error_occurred.emit(
+                "Thumbnail embedding is not supported for the selected output format."
+            )
+            return
+
+        requirement = ffmpeg_requirement(
+            self.output_format,
+            self.format_option,
+            self.embed_thumbnail,
+            self.embed_metadata,
+        )
         if requirement and not ffmpeg_available():
             self.error_occurred.emit(ffmpeg_missing_message(requirement))
             return
@@ -207,11 +242,15 @@ class DownloadWorkerThread(QThread):
                     self.status_updated.emit("Merging video and audio with FFmpeg...")
                 elif "extractaudio" in name:
                     self.status_updated.emit("Converting audio to MP3 with FFmpeg...")
+                elif "ffmpegmetadata" in name:
+                    self.status_updated.emit("Embedding media metadata with FFmpeg...")
                 else:
                     return
                 self.progress_updated.emit(96, "", "")
             elif status == "finished" and (
-                "merger" in name or "extractaudio" in name
+                "merger" in name
+                or "extractaudio" in name
+                or "ffmpegmetadata" in name
             ):
                 self.status_updated.emit(
                     "Post-processing complete; finalizing output..."
@@ -235,17 +274,23 @@ class DownloadWorkerThread(QThread):
             options["writeautomaticsub"] = True
             options["subtitleslangs"] = [self.subtitle_language]
             options["subtitlesformat"] = "vtt/best"
-        if self.download_thumbnail:
-            options["writethumbnail"] = True
+        postprocessors = []
         if self.output_format == "MP3":
-            options["postprocessors"] = [
+            postprocessors.append(
                 {
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": "mp3",
                     "preferredquality": "0",
                 }
-            ]
-        elif self.format_option.get("merge_output_format"):
+            )
+        if self.embed_metadata:
+            postprocessors.append({"key": "FFmpegMetadata"})
+        if self.embed_thumbnail:
+            options["writethumbnail"] = True
+            postprocessors.append({"key": "EmbedThumbnail"})
+        if postprocessors:
+            options["postprocessors"] = postprocessors
+        if self.output_format != "MP3" and self.format_option.get("merge_output_format"):
             options["merge_output_format"] = self.format_option["merge_output_format"]
 
         try:

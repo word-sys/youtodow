@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QMimeData, QPointF, QSettings, Qt, QUrl
+from PyQt6.QtGui import QDropEvent
 from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMessageBox
 
-from ytdownloader.ui.main_window import MainWindow
+from ytdownloader.ui.main_window import MainWindow, UrlLineEdit
 
 
 class QueuePersistenceTests(unittest.TestCase):
@@ -59,7 +60,8 @@ class QueuePersistenceTests(unittest.TestCase):
             "overwrite": False,
             "download_subtitles": False,
             "subtitle_language": None,
-            "download_thumbnail": False,
+            "embed_thumbnail": False,
+            "embed_metadata": False,
             "item": QListWidgetItem(),
         }
 
@@ -69,7 +71,8 @@ class QueuePersistenceTests(unittest.TestCase):
         failed_job = self.make_job("Failed")
         failed_job["download_subtitles"] = True
         failed_job["subtitle_language"] = "fr"
-        failed_job["download_thumbnail"] = True
+        failed_job["embed_thumbnail"] = True
+        failed_job["embed_metadata"] = True
         first_window.download_queue.extend([queued_job, failed_job])
         for job in first_window.download_queue:
             first_window.queue_list.addItem(job["item"])
@@ -87,11 +90,25 @@ class QueuePersistenceTests(unittest.TestCase):
             1024,
         )
         self.assertFalse(restored_window.download_queue[0]["download_subtitles"])
-        self.assertFalse(restored_window.download_queue[0]["download_thumbnail"])
+        self.assertFalse(restored_window.download_queue[0]["embed_thumbnail"])
         self.assertTrue(restored_window.download_queue[1]["download_subtitles"])
         self.assertEqual(restored_window.download_queue[1]["subtitle_language"], "fr")
-        self.assertTrue(restored_window.download_queue[1]["download_thumbnail"])
+        self.assertTrue(restored_window.download_queue[1]["embed_thumbnail"])
+        self.assertTrue(restored_window.download_queue[1]["embed_metadata"])
         self.assertTrue(restored_window.retry_failed_button.isEnabled())
+        restored_window.close()
+
+    def test_legacy_thumbnail_queue_setting_migrates_to_embedding(self):
+        window = self.make_window()
+        saved_job = window._serialize_queue_job(self.make_job())
+        saved_job.pop("embed_thumbnail")
+        saved_job["download_thumbnail"] = True
+        self.settings.setValue("download_queue", [saved_job])
+        self.settings.sync()
+        window.close()
+
+        restored_window = self.make_window()
+        self.assertTrue(restored_window.download_queue[0]["embed_thumbnail"])
         restored_window.close()
 
     def test_active_job_is_restored_as_retryable_failure(self):
@@ -160,6 +177,12 @@ class QueuePersistenceTests(unittest.TestCase):
         self.assertIn("Merging", job["item"].text())
         self.assertNotIn("%", job["item"].text())
 
+        window.on_download_progress(96, "", "")
+        self.assertEqual(window.progress_bar.maximum(), 0)
+
+        window.on_download_status("Embedding media metadata with FFmpeg...")
+        self.assertEqual(job["status"], "Finalizing")
+        self.assertEqual(window.progress_bar.maximum(), 0)
         window.on_download_progress(96, "", "")
         self.assertEqual(window.progress_bar.maximum(), 0)
 
@@ -268,6 +291,144 @@ class QueuePersistenceTests(unittest.TestCase):
         window._set_subtitle_languages([])
         self.assertFalse(window.subtitles_checkbox.isEnabled())
         self.assertFalse(window.subtitle_language_combobox.isEnabled())
+        window.close()
+
+    def test_thumbnail_embedding_is_disabled_for_unsupported_formats(self):
+        window = self.make_window()
+        window.quality_combobox.clear()
+        window.quality_combobox.addItem(
+            "High quality",
+            {"format": "video", "extension": "mp4"},
+        )
+        window._update_thumbnail_option()
+        self.assertTrue(window.thumbnail_checkbox.isEnabled())
+
+        window.thumbnail_checkbox.setChecked(True)
+        window.quality_combobox.clear()
+        window.quality_combobox.addItem(
+            "Best quality",
+            {"format": "video", "extension": "webm"},
+        )
+        window._update_thumbnail_option()
+        self.assertFalse(window.thumbnail_checkbox.isChecked())
+        self.assertFalse(window.thumbnail_checkbox.isEnabled())
+        self.assertIn("not supported", window.thumbnail_checkbox.toolTip())
+        window.close()
+
+    def test_metadata_embedding_is_opt_in_and_warns_when_ffmpeg_is_missing(self):
+        window = self.make_window()
+        self.assertFalse(window.metadata_checkbox.isChecked())
+        self.assertFalse(window.metadata_checkbox.isEnabled())
+        window.quality_combobox.clear()
+        window.quality_combobox.addItem(
+            "Original audio",
+            {"format": "audio", "extension": "m4a"},
+        )
+        self.assertTrue(window.metadata_checkbox.isEnabled())
+
+        with patch(
+            "ytdownloader.ui.main_window.ffmpeg_available",
+            return_value=False,
+        ):
+            window.metadata_checkbox.setChecked(True)
+            self.assertIn("embedding metadata", window.ffmpeg_status_label.text())
+        window.close()
+
+    def test_advanced_options_expand_and_collapse(self):
+        window = self.make_window()
+        self.assertTrue(window.advanced_options_widget.isHidden())
+
+        window.advanced_options_button.click()
+        self.assertFalse(window.advanced_options_widget.isHidden())
+        self.assertEqual(
+            window.advanced_options_button.arrowType(),
+            Qt.ArrowType.DownArrow,
+        )
+
+        window.advanced_options_button.click()
+        self.assertTrue(window.advanced_options_widget.isHidden())
+        self.assertEqual(
+            window.advanced_options_button.arrowType(),
+            Qt.ArrowType.RightArrow,
+        )
+        window.close()
+
+    def test_content_scrolls_on_small_windows_without_horizontal_overflow(self):
+        window = self.make_window()
+        window.resize(650, 560)
+        window.show()
+        self.app.processEvents()
+
+        self.assertGreater(
+            window.content_scroll_area.verticalScrollBar().maximum(),
+            0,
+        )
+        self.assertEqual(
+            window.content_scroll_area.horizontalScrollBarPolicy(),
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+        )
+        window.close()
+
+    def test_url_field_accepts_dragged_web_links(self):
+        url_input = UrlLineEdit()
+        mime_data = QMimeData()
+        mime_data.setUrls([QUrl("https://www.youtube.com/watch?v=abc")])
+        event = QDropEvent(
+            QPointF(0, 0),
+            Qt.DropAction.CopyAction,
+            mime_data,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+
+        url_input.dropEvent(event)
+
+        self.assertEqual(
+            url_input.text(),
+            "https://www.youtube.com/watch?v=abc",
+        )
+        self.assertTrue(event.isAccepted())
+
+    def test_paste_button_reads_clipboard_text(self):
+        window = self.make_window()
+        clipboard = QApplication.clipboard()
+        previous_text = clipboard.text()
+        try:
+            clipboard.setText("https://youtu.be/abc")
+            window.on_paste_url_clicked()
+            self.assertEqual(window.url_input.text(), "https://youtu.be/abc")
+        finally:
+            clipboard.setText(previous_text)
+            window.close()
+
+    def test_completed_download_can_open_file_and_folder(self):
+        window = self.make_window()
+        with tempfile.TemporaryDirectory() as directory:
+            filepath = os.path.join(directory, "video.mp4")
+            with open(filepath, "w") as downloaded_file:
+                downloaded_file.write("media")
+            job = self.make_job("Downloading")
+            window.download_queue.append(job)
+            window.queue_list.addItem(job["item"])
+            window.current_queue_item = job
+
+            window.on_download_complete(filepath, "video")
+            job["item"].setSelected(True)
+            window._update_queue_controls()
+            self.assertTrue(window.open_file_button.isEnabled())
+            self.assertTrue(window.open_folder_button.isEnabled())
+
+            with patch(
+                "ytdownloader.ui.main_window.QDesktopServices.openUrl",
+                return_value=True,
+            ) as open_url:
+                window.on_open_file_clicked()
+                self.assertEqual(open_url.call_args.args[0].toLocalFile(), filepath)
+                window.on_open_folder_clicked()
+                self.assertEqual(
+                    open_url.call_args.args[0].toLocalFile(),
+                    directory,
+                )
         window.close()
 
 

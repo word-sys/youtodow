@@ -2,13 +2,17 @@ import math
 import os
 import shutil
 import tempfile
+from urllib.parse import urlsplit
 
-from PyQt6.QtCore import QSettings, QSize
+from PyQt6.QtCore import QSettings, QSize, Qt, QUrl
+from PyQt6.QtGui import QDesktopServices, QPalette
 from PyQt6.QtWidgets import (
+    QApplication,
+    QAbstractItemView,
     QFileDialog,
     QComboBox,
     QCheckBox,
-    QAbstractItemView,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,7 +22,9 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProgressBar,
+    QScrollArea,
     QStatusBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,15 +35,54 @@ from ..core.download_worker import (
     ffmpeg_available,
     ffmpeg_missing_message,
     ffmpeg_requirement,
+    thumbnail_embedding_supported,
 )
 from ..utils.file_helper import format_filename, sanitize_filename
+
+
+class UrlLineEdit(QLineEdit):
+    @staticmethod
+    def _dropped_url(mime_data):
+        if mime_data.hasUrls():
+            for url in mime_data.urls():
+                if url.scheme().lower() in {"http", "https"}:
+                    return url.toString()
+        if mime_data.hasText():
+            text = mime_data.text().strip()
+            try:
+                if urlsplit(text).scheme.lower() in {"http", "https"}:
+                    return text
+            except ValueError:
+                return None
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped_url(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self._dropped_url(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        url = self._dropped_url(event.mimeData())
+        if url:
+            self.setText(url)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("YT Downloader")
-        self.setMinimumSize(QSize(700, 650))
+        self.setObjectName("mainWindow")
+        self.setMinimumSize(QSize(650, 560))
 
         self.info_fetch_thread = None
         self.download_worker_thread = None
@@ -51,9 +96,25 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("word-sys", "YTDownloader")
 
         central_widget = QWidget()
+        central_widget.setObjectName("windowBackground")
         self.setCentralWidget(central_widget)
-        self.main_layout = QVBoxLayout(central_widget)
+        outer_layout = QVBoxLayout(central_widget)
+        outer_layout.setContentsMargins(10, 10, 10, 10)
+        self.content_scroll_area = QScrollArea()
+        self.content_scroll_area.setWidgetResizable(True)
+        self.content_scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.content_scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        outer_layout.addWidget(self.content_scroll_area)
+        content_panel = QWidget()
+        content_panel.setObjectName("contentPanel")
+        self.content_scroll_area.setWidget(content_panel)
+        self.main_layout = QVBoxLayout(content_panel)
+        self.main_layout.setContentsMargins(12, 12, 12, 12)
+        self.main_layout.setSpacing(7)
         self._create_ui_elements()
+        self._apply_styles()
         self._arrange_ui_elements()
         self._connect_signals()
         self._load_settings()
@@ -66,9 +127,14 @@ class MainWindow(QMainWindow):
 
     def _create_ui_elements(self):
         self.url_label = QLabel("YouTube URL:")
-        self.url_input = QLineEdit()
+        self.url_label.setObjectName("fieldLabel")
+        self.url_input = UrlLineEdit()
         self.url_input.setPlaceholderText("Enter a YouTube video URL")
+        self.url_input.setToolTip("Paste a URL or drag a web link here.")
+        self.url_input.setAcceptDrops(True)
+        self.paste_url_button = QPushButton("Paste")
         self.fetch_button = QPushButton("Fetch Video Info")
+        self.fetch_button.setObjectName("primaryButton")
         self.cookies_checkbox = QCheckBox("Use browser cookies")
         self.cookies_checkbox.setToolTip(
             "Reads cookies from the selected local browser only when enabled. "
@@ -89,10 +155,12 @@ class MainWindow(QMainWindow):
         self.browser_combobox.setEnabled(False)
 
         self.title_label_header = QLabel("Video Title:")
+        self.title_label_header.setObjectName("sectionLabel")
         self.video_title_label = QLabel("N/A")
-        self.video_title_label.setStyleSheet("font-weight: bold; font-size: 14px;")
+        self.video_title_label.setObjectName("videoTitle")
         self.video_title_label.setWordWrap(True)
         self.filename_template_label = QLabel("Filename template:")
+        self.filename_template_label.setObjectName("fieldLabel")
         self.filename_template_input = QLineEdit("{title}")
         self.filename_template_input.setPlaceholderText("{title} or {title} - {id}")
         self.filename_template_input.setToolTip(
@@ -107,15 +175,28 @@ class MainWindow(QMainWindow):
         self.subtitle_language_combobox = QComboBox()
         self.subtitle_language_combobox.addItem("--- Fetch video first ---")
         self.subtitle_language_combobox.setEnabled(False)
-        self.thumbnail_checkbox = QCheckBox("Download thumbnail")
+        self.thumbnail_checkbox = QCheckBox("Embed thumbnail")
+        self.thumbnail_checkbox.setToolTip(
+            "Adds the thumbnail as embedded artwork; no separate image is kept. "
+            "Requires FFmpeg and a supported output container."
+        )
+        self.thumbnail_checkbox.setEnabled(False)
+        self.metadata_checkbox = QCheckBox("Embed metadata")
+        self.metadata_checkbox.setToolTip(
+            "Embeds yt-dlp's available title, creator/artist, album, date, tags, "
+            "description, and chapter metadata. Requires FFmpeg."
+        )
+        self.metadata_checkbox.setEnabled(False)
 
         self.format_label = QLabel("Format:")
+        self.format_label.setObjectName("fieldLabel")
         self.format_combobox = QComboBox()
         self.format_combobox.addItem("Best available video", "best")
         self.format_combobox.addItem("MP4 compatible video", "mp4")
         self.format_combobox.addItem("Original audio", "audio")
         self.format_combobox.addItem("MP3 audio", "mp3")
         self.quality_label = QLabel("Video quality:")
+        self.quality_label.setObjectName("fieldLabel")
         self.quality_combobox = QComboBox()
         self.quality_combobox.addItem("--- Fetch video first ---")
         self.quality_combobox.setEnabled(False)
@@ -124,58 +205,168 @@ class MainWindow(QMainWindow):
         self.ffmpeg_status_label.hide()
 
         self.path_label = QLabel("Download to:")
+        self.path_label.setObjectName("fieldLabel")
         self.path_input = QLineEdit()
         self.path_input.setPlaceholderText("Select a download directory")
         self.path_input.setReadOnly(True)
         self.browse_button = QPushButton("Browse...")
 
-        self.queue_label = QLabel("Download queue:")
         self.queue_list = QListWidget()
-        self.queue_list.setMinimumHeight(120)
+        self.queue_list.setMinimumHeight(90)
+        self.queue_list.setMaximumHeight(140)
         self.queue_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self.add_to_queue_button = QPushButton("Add to Queue")
         self.start_queue_button = QPushButton("Start Queue")
+        self.start_queue_button.setObjectName("primaryButton")
         self.cancel_current_button = QPushButton("Cancel Current")
         self.retry_failed_button = QPushButton("Retry All Failed")
         self.retry_selected_button = QPushButton("Retry Selected")
+        self.open_file_button = QPushButton("Open File")
+        self.open_folder_button = QPushButton("Open Folder")
         self.start_queue_button.setEnabled(False)
         self.cancel_current_button.setEnabled(False)
         self.retry_failed_button.setEnabled(False)
         self.retry_selected_button.setEnabled(False)
+        self.open_file_button.setEnabled(False)
+        self.open_folder_button.setEnabled(False)
+
+        self.add_to_queue_button.setObjectName("queueAddButton")
+        self.advanced_options_button = QToolButton()
+        self.advanced_options_button.setText("Advanced options")
+        self.advanced_options_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.advanced_options_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self.advanced_options_button.setCheckable(True)
+        self.advanced_options_widget = QWidget()
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
         self.setStatusBar(QStatusBar(self))
 
+    def _apply_styles(self):
+        dark = (
+            QApplication.palette()
+            .color(QPalette.ColorRole.Window)
+            .lightness()
+            < 128
+        )
+        colors = (
+            {
+                "page": "#191919",
+                "surface": "#242424",
+                "muted_surface": "#303030",
+                "border": "#494949",
+                "border_dark": "#666666",
+                "text": "#eeeeee",
+                "secondary": "#c7c7c7",
+                "muted": "#b0b0b0",
+                "accent": "#ac3231",
+                "accent_hover": "#c64a48",
+                "hover": "#414141",
+            }
+            if dark
+            else {
+                "page": "#f1f1f1",
+                "surface": "#ffffff",
+                "muted_surface": "#f7f7f7",
+                "border": "#c9c9c9",
+                "border_dark": "#a9a9a9",
+                "text": "#303030",
+                "secondary": "#505050",
+                "muted": "#696969",
+                "accent": "#ac3231",
+                "accent_hover": "#8c2827",
+                "hover": "#ebebeb",
+            }
+        )
+        stylesheet = """
+            QMainWindow#mainWindow { background: @page@; color: @text@; }
+            QWidget#windowBackground { background: @page@; }
+            QWidget#contentPanel { background: @surface@; border: 1px solid @border@; }
+            QLabel { color: @secondary@; }
+            QLabel#fieldLabel { color: @muted@; font-weight: 600; }
+            QLabel#sectionLabel { color: @text@; font-size: 14px; font-weight: 700; }
+            QLabel#videoTitle { color: @text@; font-size: 15px; font-weight: 700; }
+            QLineEdit, QComboBox, QListWidget {
+                min-height: 20px; padding: 6px 8px; color: @text@;
+                background: @surface@; border: 1px solid @border_dark@;
+                selection-background-color: @accent@; selection-color: #ffffff;
+            }
+            QLineEdit:focus, QComboBox:focus, QListWidget:focus { border: 1px solid #f0ad4e; }
+            QLineEdit:disabled, QComboBox:disabled { color: @muted@; background: @muted_surface@; }
+            QComboBox QAbstractItemView { color: @text@; background: @surface@; selection-background-color: @accent@; }
+            QPushButton {
+                min-height: 34px; padding: 6px 11px; color: @text@;
+                background: @muted_surface@; border: 1px solid @border_dark@; font-weight: 600;
+            }
+            QPushButton:hover { background: @hover@; }
+            QPushButton:focus { border: 1px solid #f0ad4e; }
+            QPushButton:disabled { color: @muted@; background: @muted_surface@; border-color: @border@; }
+            QPushButton#primaryButton { color: #ffffff; background: @accent@; border-color: @accent@; }
+            QPushButton#primaryButton:hover { background: @accent_hover@; border-color: @accent_hover@; }
+            QPushButton#primaryButton:disabled { color: @muted@; background: @muted_surface@; border-color: @border@; }
+            QCheckBox { color: @secondary@; spacing: 7px; }
+            QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid @border_dark@; background: @surface@; }
+            QCheckBox::indicator:checked { background: @accent@; border-color: @accent@; }
+            QCheckBox::indicator:disabled { background: @muted_surface@; border-color: @border@; }
+            QProgressBar { min-height: 16px; color: @text@; background: @muted_surface@; border: 1px solid @border@; text-align: center; }
+            QProgressBar::chunk { background: @accent@; }
+            QStatusBar { color: @muted@; background: @muted_surface@; border-top: 1px solid @border@; }
+            QToolTip { color: @text@; background: @surface@; border: 1px solid @border_dark@; }
+            QGroupBox#sectionCard {
+                margin-top: 8px; padding: 14px 12px 12px;
+                color: @text@; background: @surface@;
+                border: 1px solid @border@; font-weight: 700;
+            }
+            QGroupBox#sectionCard::title {
+                subcontrol-origin: margin; left: 10px; padding: 0 5px;
+                color: @accent@; background: @surface@;
+            }
+            QToolButton {
+                color: @accent@; background: transparent; border: 0;
+                padding: 4px 0; font-weight: 700; text-align: left;
+            }
+            QToolButton:hover { color: @accent_hover@; }
+            QPushButton#queueAddButton { min-height: 32px; }
+        """
+        for name, value in colors.items():
+            stylesheet = stylesheet.replace(f"@{name}@", value)
+        self.setStyleSheet(stylesheet)
+
     def _arrange_ui_elements(self):
+        source_group = QGroupBox("1. Video source")
+        source_group.setObjectName("sectionCard")
+        source_layout = QVBoxLayout(source_group)
+        source_layout.setContentsMargins(8, 10, 8, 6)
+        source_layout.setSpacing(8)
+
         url_layout = QHBoxLayout()
         url_layout.addWidget(self.url_label)
         url_layout.addWidget(self.url_input, 1)
-        self.main_layout.addLayout(url_layout)
-        self.main_layout.addWidget(self.fetch_button)
+        url_layout.addWidget(self.paste_url_button)
+        url_layout.addWidget(self.fetch_button)
+        source_layout.addLayout(url_layout)
         cookie_layout = QHBoxLayout()
         cookie_layout.addWidget(self.cookies_checkbox)
         cookie_layout.addWidget(QLabel("Browser:"))
         cookie_layout.addWidget(self.browser_combobox)
         cookie_layout.addStretch(1)
-        self.main_layout.addLayout(cookie_layout)
-        self.main_layout.addSpacing(10)
+        source_layout.addLayout(cookie_layout)
+        self.main_layout.addWidget(source_group)
 
-        self.main_layout.addWidget(self.title_label_header)
-        self.main_layout.addWidget(self.video_title_label)
-        filename_layout = QHBoxLayout()
-        filename_layout.addWidget(self.filename_template_label)
-        filename_layout.addWidget(self.filename_template_input, 1)
-        self.main_layout.addLayout(filename_layout)
-        extras_layout = QHBoxLayout()
-        extras_layout.addWidget(self.subtitles_checkbox)
-        extras_layout.addWidget(QLabel("Language:"))
-        extras_layout.addWidget(self.subtitle_language_combobox, 1)
-        extras_layout.addWidget(self.thumbnail_checkbox)
-        self.main_layout.addLayout(extras_layout)
-        self.main_layout.addSpacing(15)
+        settings_group = QGroupBox("2. Download settings")
+        settings_group.setObjectName("sectionCard")
+        settings_layout = QVBoxLayout(settings_group)
+        settings_layout.setContentsMargins(8, 10, 8, 6)
+        settings_layout.setSpacing(8)
+
+        title_layout = QHBoxLayout()
+        title_layout.addWidget(self.title_label_header)
+        title_layout.addWidget(self.video_title_label, 1)
+        settings_layout.addLayout(title_layout)
 
         options_layout = QHBoxLayout()
         format_layout = QVBoxLayout()
@@ -186,34 +377,77 @@ class MainWindow(QMainWindow):
         quality_layout.addWidget(self.quality_label)
         quality_layout.addWidget(self.quality_combobox)
         options_layout.addLayout(quality_layout)
-        self.main_layout.addLayout(options_layout)
-        self.main_layout.addWidget(self.ffmpeg_status_label)
-        self.main_layout.addSpacing(15)
+        settings_layout.addLayout(options_layout)
 
         path_layout = QHBoxLayout()
         path_layout.addWidget(self.path_label)
         path_layout.addWidget(self.path_input, 1)
         path_layout.addWidget(self.browse_button)
-        self.main_layout.addLayout(path_layout)
+        settings_layout.addLayout(path_layout)
+        settings_layout.addWidget(self.ffmpeg_status_label)
+        self.main_layout.addWidget(settings_group)
 
-        self.main_layout.addWidget(self.queue_label)
-        self.main_layout.addWidget(self.queue_list, 1)
+        advanced_layout = QVBoxLayout(self.advanced_options_widget)
+        advanced_layout.setContentsMargins(8, 8, 8, 8)
+        advanced_layout.setSpacing(8)
+        filename_layout = QHBoxLayout()
+        filename_layout.addWidget(self.filename_template_label)
+        filename_layout.addWidget(self.filename_template_input, 1)
+        advanced_layout.addLayout(filename_layout)
+        subtitle_layout = QHBoxLayout()
+        subtitle_layout.addWidget(self.subtitles_checkbox)
+        subtitle_layout.addWidget(QLabel("Language:"))
+        subtitle_layout.addWidget(self.subtitle_language_combobox, 1)
+        advanced_layout.addLayout(subtitle_layout)
+        media_extras_layout = QHBoxLayout()
+        media_extras_layout.addWidget(self.thumbnail_checkbox)
+        media_extras_layout.addWidget(self.metadata_checkbox)
+        media_extras_layout.addStretch(1)
+        advanced_layout.addLayout(media_extras_layout)
+        self.advanced_options_widget.setVisible(False)
+        self.main_layout.addWidget(self.advanced_options_button)
+        self.main_layout.addWidget(self.advanced_options_widget)
+        self.main_layout.addWidget(
+            self.add_to_queue_button,
+            alignment=Qt.AlignmentFlag.AlignRight,
+        )
+
+        queue_group = QGroupBox("3. Download queue")
+        queue_group.setObjectName("sectionCard")
+        queue_layout = QVBoxLayout(queue_group)
+        queue_layout.setContentsMargins(8, 10, 8, 6)
+        queue_layout.setSpacing(8)
+        queue_layout.addWidget(self.queue_list, 1)
+
         queue_controls = QHBoxLayout()
-        queue_controls.addWidget(self.add_to_queue_button)
         queue_controls.addWidget(self.start_queue_button)
         queue_controls.addWidget(self.cancel_current_button)
-        queue_controls.addWidget(self.retry_failed_button)
-        queue_controls.addWidget(self.retry_selected_button)
-        self.main_layout.addLayout(queue_controls)
+        queue_controls.addStretch(1)
+        queue_layout.addLayout(queue_controls)
 
-        self.main_layout.addStretch(1)
-        self.main_layout.addWidget(self.progress_bar)
+        item_actions = QHBoxLayout()
+        item_actions.addWidget(self.retry_selected_button)
+        item_actions.addWidget(self.retry_failed_button)
+        item_actions.addStretch(1)
+        item_actions.addWidget(self.open_file_button)
+        item_actions.addWidget(self.open_folder_button)
+        queue_layout.addLayout(item_actions)
+        queue_layout.addWidget(self.progress_bar)
+        self.main_layout.addWidget(queue_group, 1)
 
     def _connect_signals(self):
+        self.advanced_options_button.toggled.connect(
+            self._toggle_advanced_options
+        )
         self.fetch_button.clicked.connect(self.on_fetch_info_clicked)
+        self.paste_url_button.clicked.connect(self.on_paste_url_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
         self.quality_combobox.currentIndexChanged.connect(self._update_ffmpeg_status)
+        self.quality_combobox.currentIndexChanged.connect(self._update_thumbnail_option)
+        self.quality_combobox.currentIndexChanged.connect(self._update_metadata_option)
+        self.thumbnail_checkbox.toggled.connect(self._update_ffmpeg_status)
+        self.metadata_checkbox.toggled.connect(self._update_ffmpeg_status)
         self.subtitles_checkbox.toggled.connect(
             self._on_subtitles_toggled
         )
@@ -225,11 +459,19 @@ class MainWindow(QMainWindow):
         self.cancel_current_button.clicked.connect(self.on_cancel_current_clicked)
         self.retry_failed_button.clicked.connect(self.on_retry_failed_clicked)
         self.retry_selected_button.clicked.connect(self.on_retry_selected_clicked)
+        self.open_file_button.clicked.connect(self.on_open_file_clicked)
+        self.open_folder_button.clicked.connect(self.on_open_folder_clicked)
         self.queue_list.itemSelectionChanged.connect(self._update_queue_controls)
         self.url_input.textChanged.connect(self.on_url_changed)
         self.cookies_checkbox.toggled.connect(self.on_cookie_settings_changed)
         self.browser_combobox.currentIndexChanged.connect(self.on_cookie_settings_changed)
         self.url_input.returnPressed.connect(self.fetch_button.click)
+
+    def _toggle_advanced_options(self, expanded):
+        self.advanced_options_widget.setVisible(expanded)
+        self.advanced_options_button.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
 
     def _load_settings(self):
         self.path_input.setText(self.settings.value("download_path", "", type=str))
@@ -270,7 +512,12 @@ class MainWindow(QMainWindow):
             "overwrite": job["overwrite"],
             "download_subtitles": job.get("download_subtitles", False),
             "subtitle_language": job.get("subtitle_language"),
-            "download_thumbnail": job.get("download_thumbnail", False),
+            "embed_thumbnail": job.get(
+                "embed_thumbnail",
+                job.get("download_thumbnail", False),
+            ),
+            "embed_metadata": job.get("embed_metadata", False),
+            "filepath": job.get("filepath", ""),
         }
 
     def _persist_queue(self):
@@ -325,7 +572,12 @@ class MainWindow(QMainWindow):
             browser = saved_job.get("cookies_browser")
             download_subtitles = saved_job.get("download_subtitles", False)
             subtitle_language = saved_job.get("subtitle_language")
-            download_thumbnail = saved_job.get("download_thumbnail", False)
+            embed_thumbnail = saved_job.get(
+                "embed_thumbnail",
+                saved_job.get("download_thumbnail", False),
+            )
+            embed_metadata = saved_job.get("embed_metadata", False)
+            filepath = saved_job.get("filepath", "")
             if (
                 not all(
                     isinstance(saved_job.get(key), str) and saved_job[key]
@@ -349,7 +601,9 @@ class MainWindow(QMainWindow):
                 )
                 or not isinstance(saved_job.get("overwrite"), bool)
                 or not isinstance(download_subtitles, bool)
-                or not isinstance(download_thumbnail, bool)
+                or not isinstance(embed_thumbnail, bool)
+                or not isinstance(embed_metadata, bool)
+                or not isinstance(filepath, str)
                 or (
                     subtitle_language is not None
                     and (
@@ -427,7 +681,9 @@ class MainWindow(QMainWindow):
                 "overwrite": saved_job["overwrite"],
                 "download_subtitles": download_subtitles,
                 "subtitle_language": subtitle_language,
-                "download_thumbnail": download_thumbnail,
+                "embed_thumbnail": embed_thumbnail,
+                "embed_metadata": embed_metadata,
+                "filepath": filepath,
                 "item": QListWidgetItem(),
             }
             self.download_queue.append(job)
@@ -467,6 +723,17 @@ class MainWindow(QMainWindow):
 
     def _save_filename_template(self, template):
         self.settings.setValue("filename_template", template)
+
+    def on_paste_url_clicked(self):
+        clipboard_text = QApplication.clipboard().text().strip()
+        if not clipboard_text:
+            QMessageBox.information(
+                self,
+                "Clipboard Empty",
+                "There is no text URL in the clipboard to paste.",
+            )
+            return
+        self.url_input.setText(clipboard_text)
 
     def _set_subtitle_languages(self, languages):
         preferred_language = self.subtitle_language_combobox.currentData()
@@ -643,7 +910,12 @@ class MainWindow(QMainWindow):
         format_mode = self.format_combobox.currentData()
         output_format = "MP3" if format_mode == "mp3" else "VIDEO"
         requirement = (
-            ffmpeg_requirement(output_format, option)
+            ffmpeg_requirement(
+                output_format,
+                option,
+                self.thumbnail_checkbox.isChecked(),
+                self.metadata_checkbox.isChecked(),
+            )
             if isinstance(option, dict)
             else None
         )
@@ -653,6 +925,37 @@ class MainWindow(QMainWindow):
         else:
             self.ffmpeg_status_label.clear()
             self.ffmpeg_status_label.hide()
+
+    def _update_thumbnail_option(self, *_):
+        option = self.quality_combobox.currentData()
+        format_mode = self.format_combobox.currentData()
+        output_format = "MP3" if format_mode == "mp3" else "VIDEO"
+        supported = (
+            isinstance(option, dict)
+            and thumbnail_embedding_supported(output_format, option)
+        )
+        if not supported and self.thumbnail_checkbox.isChecked():
+            self.thumbnail_checkbox.setChecked(False)
+        self.thumbnail_checkbox.setEnabled(supported)
+        if supported:
+            self.thumbnail_checkbox.setToolTip(
+                "Adds the thumbnail as embedded artwork; no separate image is kept. "
+                "Requires FFmpeg."
+            )
+        elif isinstance(option, dict):
+            self.thumbnail_checkbox.setToolTip(
+                "Thumbnail embedding is not supported for this output format."
+            )
+        else:
+            self.thumbnail_checkbox.setToolTip(
+                "Fetch a video and select a compatible output format first."
+            )
+
+    def _update_metadata_option(self, *_):
+        supported = isinstance(self.quality_combobox.currentData(), dict)
+        if not supported and self.metadata_checkbox.isChecked():
+            self.metadata_checkbox.setChecked(False)
+        self.metadata_checkbox.setEnabled(supported)
 
     def _selected_cookie_browser(self):
         if not self.cookies_checkbox.isChecked():
@@ -733,7 +1036,9 @@ class MainWindow(QMainWindow):
                 if self.subtitles_checkbox.isChecked()
                 else None
             ),
-            "download_thumbnail": self.thumbnail_checkbox.isChecked(),
+            "embed_thumbnail": self.thumbnail_checkbox.isChecked(),
+            "embed_metadata": self.metadata_checkbox.isChecked(),
+            "filepath": "",
         }
         queue_item = QListWidgetItem()
         job["item"] = queue_item
@@ -910,7 +1215,8 @@ class MainWindow(QMainWindow):
             overwrite=job["overwrite"],
             download_subtitles=job["download_subtitles"],
             subtitle_language=job["subtitle_language"],
-            download_thumbnail=job["download_thumbnail"],
+            embed_thumbnail=job["embed_thumbnail"],
+            embed_metadata=job["embed_metadata"],
         )
         self.download_worker_thread.progress_updated.connect(self.on_download_progress)
         self.download_worker_thread.status_updated.connect(self.on_download_status)
@@ -941,6 +1247,50 @@ class MainWindow(QMainWindow):
             if job["status"] == "Failed" and job["item"] in selected_items
         ]
         self._queue_failed_jobs_for_retry(failed_jobs, selected=True)
+
+    def on_open_file_clicked(self):
+        job = self._selected_completed_job()
+        if job:
+            self._open_local_path(job["filepath"])
+
+    def on_open_folder_clicked(self):
+        job = self._selected_completed_job()
+        if job:
+            self._open_local_path(
+                os.path.dirname(os.path.abspath(job["filepath"]))
+            )
+
+    def _selected_completed_job(self):
+        selected_items = self.queue_list.selectedItems()
+        if len(selected_items) != 1:
+            return None
+        return next(
+            (
+                job
+                for job in self.download_queue
+                if job["status"] == "Completed"
+                and job["item"] in selected_items
+                and job.get("filepath")
+            ),
+            None,
+        )
+
+    def _open_local_path(self, path):
+        if not os.path.exists(path):
+            QMessageBox.warning(
+                self,
+                "File Not Found",
+                f"The requested path does not exist:\n{path}",
+            )
+            return
+        if not QDesktopServices.openUrl(
+            QUrl.fromLocalFile(os.path.abspath(path))
+        ):
+            QMessageBox.warning(
+                self,
+                "Could Not Open",
+                f"No application could open this path:\n{path}",
+            )
 
     def _queue_failed_jobs_for_retry(self, jobs, selected=False):
         if not jobs:
@@ -987,6 +1337,7 @@ class MainWindow(QMainWindow):
             job["status"] == "Failed" and job["item"] in self.queue_list.selectedItems()
             for job in self.download_queue
         )
+        selected_completed = self._selected_completed_job() is not None
         self.start_queue_button.setEnabled(
             not self.queue_running
             and self.info_fetch_thread is None
@@ -1002,11 +1353,14 @@ class MainWindow(QMainWindow):
         self.retry_selected_button.setEnabled(
             not self.queue_running and has_selected_failed
         )
+        self.open_file_button.setEnabled(not self.queue_running and selected_completed)
+        self.open_folder_button.setEnabled(not self.queue_running and selected_completed)
 
     def on_download_progress(self, percentage, speed, eta):
         if self.current_queue_item and self.current_queue_item["status"] in (
             "Merging",
             "Converting",
+            "Finalizing",
         ):
             return
         self.progress_bar.setValue(percentage)
@@ -1028,6 +1382,10 @@ class MainWindow(QMainWindow):
                 self.current_queue_item["status"] = "Converting"
                 self.progress_bar.setRange(0, 0)
                 self.progress_bar.setFormat("Converting audio to MP3...")
+            elif "embedding media metadata" in lower_message:
+                self.current_queue_item["status"] = "Finalizing"
+                self.progress_bar.setRange(0, 0)
+                self.progress_bar.setFormat("Embedding metadata...")
             elif "post-processing complete" in lower_message:
                 self.current_queue_item["status"] = "Finalizing"
                 self.progress_bar.setRange(0, 100)
@@ -1042,6 +1400,7 @@ class MainWindow(QMainWindow):
     def on_download_complete(self, filepath, original_title):
         if self.current_queue_item:
             self.current_queue_item["status"] = "Completed"
+            self.current_queue_item["filepath"] = filepath
             self.current_queue_item["progress"] = 100
             self.current_queue_item["speed"] = ""
             self.current_queue_item["eta"] = ""
@@ -1050,6 +1409,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setFormat("%p%")
         self.progress_bar.setValue(100)
         self.statusBar().showMessage(f"Saved '{original_title}' to {filepath}")
+        self._update_queue_controls()
 
     def on_download_error(self, error_message):
         self.progress_bar.setRange(0, 100)

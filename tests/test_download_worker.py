@@ -31,7 +31,7 @@ class DownloadWorkerTests(unittest.TestCase):
         self.assertIn("`ffmpeg` executable is on your PATH", errors[0])
         youtube_dl.assert_not_called()
 
-    def test_optional_subtitles_and_thumbnail_are_forwarded_to_yt_dlp(self):
+    def test_optional_subtitles_metadata_and_thumbnail_are_forwarded_to_yt_dlp(self):
         downloader = MagicMock()
         downloader.__enter__.return_value = downloader
         downloader.download.return_value = 0
@@ -39,14 +39,18 @@ class DownloadWorkerTests(unittest.TestCase):
             "https://example.test/video",
             {"format": "audio-format", "extension": "m4a"},
             tempfile.gettempdir(),
-            "AUDIO",
+            "MP3",
             "example",
             download_subtitles=True,
             subtitle_language="fr",
-            download_thumbnail=True,
+            embed_thumbnail=True,
+            embed_metadata=True,
         )
 
         with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=True,
+        ), patch(
             "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
             return_value=downloader,
         ) as youtube_dl:
@@ -58,6 +62,111 @@ class DownloadWorkerTests(unittest.TestCase):
         self.assertEqual(options["subtitleslangs"], ["fr"])
         self.assertEqual(options["subtitlesformat"], "vtt/best")
         self.assertTrue(options["writethumbnail"])
+        self.assertEqual(
+            options["postprocessors"],
+            [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "0",
+                },
+                {"key": "FFmpegMetadata"},
+                {"key": "EmbedThumbnail"},
+            ],
+        )
+
+    def test_metadata_embedding_is_applied_to_original_audio(self):
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 0
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            tempfile.gettempdir(),
+            "AUDIO",
+            "example",
+            embed_metadata=True,
+        )
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=True,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertEqual(
+            youtube_dl.call_args.args[0]["postprocessors"],
+            [{"key": "FFmpegMetadata"}],
+        )
+
+    def test_missing_ffmpeg_blocks_metadata_embedding(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            tempfile.gettempdir(),
+            "AUDIO",
+            "example",
+            embed_metadata=True,
+        )
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=False,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL"
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertIn("embedding metadata", errors[0])
+        youtube_dl.assert_not_called()
+
+    def test_thumbnail_embedding_is_rejected_for_unsupported_container(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "webm"},
+            tempfile.gettempdir(),
+            "AUDIO",
+            "example",
+            embed_thumbnail=True,
+        )
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        with patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL"
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertIn("not supported", errors[0])
+        youtube_dl.assert_not_called()
+
+    def test_missing_ffmpeg_blocks_thumbnail_embedding(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "video", "extension": "mp4"},
+            tempfile.gettempdir(),
+            "VIDEO",
+            "example",
+            embed_thumbnail=True,
+        )
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=False,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL"
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertIn("embedding the thumbnail", errors[0])
+        youtube_dl.assert_not_called()
 
     def test_postprocessor_status_distinguishes_merge_and_conversion(self):
         cases = (
