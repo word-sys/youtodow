@@ -1,4 +1,21 @@
+import re
+
 import yt_dlp
+
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _format_error(error):
+    details = _ANSI_ESCAPE.sub("", str(error)).strip()
+    if "confirm you're not a bot" in details.lower():
+        return (
+            "YouTube requires browser verification. Enable 'Use browser cookies' and "
+            "select a browser where you are signed in to YouTube. If needed, open YouTube "
+            "in that browser, complete any verification, then try again.\n\n"
+            f"Details: {details}"
+        )
+    return f"Could not fetch video information: {details}"
 
 
 def _codec_name(codec):
@@ -210,10 +227,13 @@ def _get_stream_options(info):
     )
 
 
-def get_video_info(url):
+def get_video_info(url, cookies_browser=None):
     try:
+        options = {"quiet": True, "no_warnings": True, "noplaylist": True}
+        if cookies_browser:
+            options["cookiesfrombrowser"] = (cookies_browser,)
         with yt_dlp.YoutubeDL(
-            {"quiet": True, "no_warnings": True, "noplaylist": True}
+            options
         ) as downloader:
             info = downloader.extract_info(url, download=False)
 
@@ -232,4 +252,4 @@ def get_video_info(url):
             "audio_options": audio_options,
         }
     except Exception as error:
-        return {"success": False, "error": f"Could not fetch video information: {error}"}
+        return {"success": False, "error": _format_error(error)}

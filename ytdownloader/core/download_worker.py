@@ -30,9 +30,10 @@ class InfoFetcherThread(QThread):
     info_ready = pyqtSignal(dict)
     error_occurred = pyqtSignal(str)
 
-    def __init__(self, url, parent=None):
+    def __init__(self, url, cookies_browser=None, parent=None):
         super().__init__(parent)
         self.url = url
+        self.cookies_browser = cookies_browser
         self._is_running = True
 
     def run(self):
@@ -41,7 +42,7 @@ class InfoFetcherThread(QThread):
 
         from .youtube_handler import get_video_info
 
-        video_data = get_video_info(self.url)
+        video_data = get_video_info(self.url, self.cookies_browser)
         if not self._is_running:
             return
         if video_data.get("success"):
@@ -67,6 +68,7 @@ class DownloadWorkerThread(QThread):
         download_path,
         output_format,
         filename_base,
+        cookies_browser=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -75,6 +77,7 @@ class DownloadWorkerThread(QThread):
         self.download_path = download_path
         self.output_format = output_format.upper()
         self.filename_base = filename_base
+        self.cookies_browser = cookies_browser
         self._is_running = True
         self._cancel_observed = False
 
@@ -127,6 +130,8 @@ class DownloadWorkerThread(QThread):
             "noplaylist": True,
             "progress_hooks": [progress_hook],
         }
+        if self.cookies_browser:
+            options["cookiesfrombrowser"] = (self.cookies_browser,)
         if self.output_format == "MP3":
             options["postprocessors"] = [
                 {

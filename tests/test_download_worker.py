@@ -58,6 +58,7 @@ class DownloadWorkerTests(unittest.TestCase):
                 output_directory,
                 "AUDIO",
                 "example",
+                cookies_browser="firefox",
             )
             completed = []
             worker.download_finished.connect(
@@ -72,6 +73,7 @@ class DownloadWorkerTests(unittest.TestCase):
 
             options = youtube_dl.call_args.args[0]
             self.assertEqual(options["format"], "audio-format")
+            self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
             self.assertNotIn("postprocessors", options)
             self.assertNotIn("merge_output_format", options)
             self.assertEqual(

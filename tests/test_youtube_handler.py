@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import MagicMock, patch
 
-from ytdownloader.core.youtube_handler import _get_stream_options
+from ytdownloader.core.youtube_handler import _format_error, _get_stream_options, get_video_info
 
 
 class StreamOptionTests(unittest.TestCase):
@@ -116,6 +117,42 @@ class StreamOptionTests(unittest.TestCase):
         self.assertEqual(audio_options[1]["format"], "low-audio")
         self.assertIn("160 kbps", audio_options[0]["label"])
         self.assertEqual(audio_options[0]["extension"], "webm")
+
+
+class BrowserCookieTests(unittest.TestCase):
+    def test_browser_cookies_are_only_added_when_requested(self):
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.extract_info.return_value = {
+            "title": "Audio",
+            "formats": [
+                {
+                    "format_id": "audio",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                }
+            ],
+        }
+
+        with patch(
+            "ytdownloader.core.youtube_handler.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ) as youtube_dl:
+            result = get_video_info("https://example.test/video", "firefox")
+
+        options = youtube_dl.call_args.args[0]
+        self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
+        self.assertTrue(result["success"])
+
+    def test_bot_verification_message_is_readable(self):
+        error = "\x1b[31mERROR: [youtube] Sign in to confirm you're not a bot\x1b[0m"
+
+        message = _format_error(error)
+
+        self.assertIn("Use browser cookies", message)
+        self.assertNotIn("\x1b", message)
 
 
 if __name__ == "__main__":

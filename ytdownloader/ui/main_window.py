@@ -4,6 +4,7 @@ from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import (
     QFileDialog,
     QComboBox,
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -32,6 +33,7 @@ class MainWindow(QMainWindow):
         self.download_worker_thread = None
         self.last_fetched_video_info = None
         self.current_url = ""
+        self.current_cookie_browser = None
         self.download_queue = []
         self.current_queue_item = None
         self.queue_running = False
@@ -50,6 +52,24 @@ class MainWindow(QMainWindow):
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("Enter a YouTube video URL")
         self.fetch_button = QPushButton("Fetch Video Info")
+        self.cookies_checkbox = QCheckBox("Use browser cookies")
+        self.cookies_checkbox.setToolTip(
+            "Reads cookies from the selected local browser only when enabled. "
+            "Close the browser first if its cookie database is locked."
+        )
+        self.browser_combobox = QComboBox()
+        for label, browser in (
+            ("Firefox", "firefox"),
+            ("Chrome", "chrome"),
+            ("Chromium", "chromium"),
+            ("Edge", "edge"),
+            ("Brave", "brave"),
+            ("Opera", "opera"),
+            ("Vivaldi", "vivaldi"),
+            ("Safari", "safari"),
+        ):
+            self.browser_combobox.addItem(label, browser)
+        self.browser_combobox.setEnabled(False)
 
         self.title_label_header = QLabel("Video Title:")
         self.video_title_label = QLabel("N/A")
@@ -94,6 +114,12 @@ class MainWindow(QMainWindow):
         url_layout.addWidget(self.url_input, 1)
         self.main_layout.addLayout(url_layout)
         self.main_layout.addWidget(self.fetch_button)
+        cookie_layout = QHBoxLayout()
+        cookie_layout.addWidget(self.cookies_checkbox)
+        cookie_layout.addWidget(QLabel("Browser:"))
+        cookie_layout.addWidget(self.browser_combobox)
+        cookie_layout.addStretch(1)
+        self.main_layout.addLayout(cookie_layout)
         self.main_layout.addSpacing(10)
 
         self.main_layout.addWidget(self.title_label_header)
@@ -139,12 +165,15 @@ class MainWindow(QMainWindow):
         self.cancel_current_button.clicked.connect(self.on_cancel_current_clicked)
         self.retry_failed_button.clicked.connect(self.on_retry_failed_clicked)
         self.url_input.textChanged.connect(self.on_url_changed)
+        self.cookies_checkbox.toggled.connect(self.on_cookie_settings_changed)
+        self.browser_combobox.currentIndexChanged.connect(self.on_cookie_settings_changed)
         self.url_input.returnPressed.connect(self.fetch_button.click)
 
     def on_url_changed(self, url):
         if self.current_url and url.strip() != self.current_url:
             self.current_url = ""
             self.last_fetched_video_info = None
+            self.current_cookie_browser = None
             self.video_title_label.setText("N/A")
             self.quality_combobox.clear()
             self.quality_combobox.addItem("--- Fetch video first ---")
@@ -158,6 +187,7 @@ class MainWindow(QMainWindow):
             and self.download_worker_thread is None
             and not self.queue_running
             and self.current_url == self.url_input.text().strip()
+            and self.current_cookie_browser == self._selected_cookie_browser()
             and bool(self.path_input.text())
             and self.quality_combobox.isEnabled()
             and self.quality_combobox.currentData() is not None
@@ -166,6 +196,8 @@ class MainWindow(QMainWindow):
     def _set_ui_busy_state(self, busy):
         self.url_input.setEnabled(not busy)
         self.fetch_button.setEnabled(not busy)
+        self.cookies_checkbox.setEnabled(not busy)
+        self.browser_combobox.setEnabled(not busy and self.cookies_checkbox.isChecked())
         self.format_combobox.setEnabled(not busy)
         self.quality_combobox.setEnabled(
             not busy
@@ -182,15 +214,21 @@ class MainWindow(QMainWindow):
             return
 
         self.current_url = url
+        self.current_cookie_browser = self._selected_cookie_browser()
         self._set_ui_busy_state(True)
-        self.statusBar().showMessage("Fetching video information...")
+        if self.current_cookie_browser:
+            self.statusBar().showMessage(
+                f"Fetching video information using {self.browser_combobox.currentText()} cookies..."
+            )
+        else:
+            self.statusBar().showMessage("Fetching video information...")
         self.video_title_label.setText("Fetching...")
         self.quality_combobox.clear()
         self.quality_combobox.addItem("--- Fetching ---")
         self.quality_combobox.setEnabled(False)
         self.last_fetched_video_info = None
 
-        self.info_fetch_thread = InfoFetcherThread(url)
+        self.info_fetch_thread = InfoFetcherThread(url, self.current_cookie_browser)
         self.info_fetch_thread.info_ready.connect(self.on_info_ready)
         self.info_fetch_thread.error_occurred.connect(self.on_fetch_error)
         self.info_fetch_thread.finished.connect(self.on_fetch_worker_finished)
@@ -251,6 +289,31 @@ class MainWindow(QMainWindow):
             self.quality_combobox.setEnabled(True)
         self._update_queue_controls()
 
+    def _selected_cookie_browser(self):
+        if not self.cookies_checkbox.isChecked():
+            return None
+        return self.browser_combobox.currentData()
+
+    def on_cookie_settings_changed(self, *_):
+        self.browser_combobox.setEnabled(
+            self.cookies_checkbox.isChecked()
+            and self.info_fetch_thread is None
+            and self.download_worker_thread is None
+            and not self.queue_running
+        )
+        if (
+            self.last_fetched_video_info is not None
+            and self.current_cookie_browser != self._selected_cookie_browser()
+        ):
+            self.current_url = ""
+            self.current_cookie_browser = None
+            self.last_fetched_video_info = None
+            self.video_title_label.setText("N/A")
+            self.quality_combobox.clear()
+            self.quality_combobox.addItem("--- Fetch video first ---")
+            self.quality_combobox.setEnabled(False)
+        self._update_queue_controls()
+
     def on_add_to_queue_clicked(self):
         selected_option = self.quality_combobox.currentData()
         if not self._can_download() or not selected_option:
@@ -274,6 +337,7 @@ class MainWindow(QMainWindow):
             "option": selected_option,
             "download_path": self.path_input.text(),
             "output_format": output_format,
+            "cookies_browser": self.current_cookie_browser,
             "filename": sanitize_filename(self.video_title_label.text()),
             "quality": self.quality_combobox.currentText(),
             "status": "Queued",
@@ -329,6 +393,7 @@ class MainWindow(QMainWindow):
             job["download_path"],
             job["output_format"],
             job["filename"],
+            cookies_browser=job["cookies_browser"],
         )
         self.download_worker_thread.progress_updated.connect(self.on_download_progress)
         self.download_worker_thread.status_updated.connect(self.on_download_status)
