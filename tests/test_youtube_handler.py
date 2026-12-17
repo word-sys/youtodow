@@ -127,6 +127,8 @@ class BrowserCookieTests(unittest.TestCase):
         downloader.__enter__.return_value = downloader
         downloader.extract_info.return_value = {
             "title": "Audio",
+            "subtitles": {"fr": [{"ext": "vtt"}]},
+            "automatic_captions": {"en": [{"ext": "vtt"}]},
             "formats": [
                 {
                     "format_id": "audio",
@@ -148,6 +150,7 @@ class BrowserCookieTests(unittest.TestCase):
         self.assertEqual(options["cookiesfrombrowser"], ("firefox",))
         self.assertTrue(options["ignore_no_formats_error"])
         self.assertTrue(result["success"])
+        self.assertEqual(result["subtitle_languages"], ["en", "fr"])
 
     def test_bot_verification_message_is_readable(self):
         error = "\x1b[31mERROR: [youtube] Sign in to confirm you're not a bot\x1b[0m"

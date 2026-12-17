@@ -91,6 +91,9 @@ class DownloadWorkerThread(QThread):
         filename_base,
         cookies_browser=None,
         overwrite=False,
+        download_subtitles=False,
+        subtitle_language=None,
+        download_thumbnail=False,
         parent=None,
     ):
         super().__init__(parent)
@@ -101,6 +104,9 @@ class DownloadWorkerThread(QThread):
         self.filename_base = filename_base
         self.cookies_browser = cookies_browser
         self.overwrite = overwrite
+        self.download_subtitles = download_subtitles
+        self.subtitle_language = subtitle_language
+        self.download_thumbnail = download_thumbnail
         self._is_running = True
         self._cancel_observed = False
 
@@ -224,6 +230,13 @@ class DownloadWorkerThread(QThread):
         }
         if self.cookies_browser:
             options["cookiesfrombrowser"] = (self.cookies_browser,)
+        if self.download_subtitles and self.subtitle_language:
+            options["writesubtitles"] = True
+            options["writeautomaticsub"] = True
+            options["subtitleslangs"] = [self.subtitle_language]
+            options["subtitlesformat"] = "vtt/best"
+        if self.download_thumbnail:
+            options["writethumbnail"] = True
         if self.output_format == "MP3":
             options["postprocessors"] = [
                 {

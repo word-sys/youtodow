@@ -31,6 +31,34 @@ class DownloadWorkerTests(unittest.TestCase):
         self.assertIn("`ffmpeg` executable is on your PATH", errors[0])
         youtube_dl.assert_not_called()
 
+    def test_optional_subtitles_and_thumbnail_are_forwarded_to_yt_dlp(self):
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 0
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            tempfile.gettempdir(),
+            "AUDIO",
+            "example",
+            download_subtitles=True,
+            subtitle_language="fr",
+            download_thumbnail=True,
+        )
+
+        with patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ) as youtube_dl:
+            worker.run()
+
+        options = youtube_dl.call_args.args[0]
+        self.assertTrue(options["writesubtitles"])
+        self.assertTrue(options["writeautomaticsub"])
+        self.assertEqual(options["subtitleslangs"], ["fr"])
+        self.assertEqual(options["subtitlesformat"], "vtt/best")
+        self.assertTrue(options["writethumbnail"])
+
     def test_postprocessor_status_distinguishes_merge_and_conversion(self):
         cases = (
             (

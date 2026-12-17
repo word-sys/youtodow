@@ -57,14 +57,20 @@ class QueuePersistenceTests(unittest.TestCase):
             "eta": "",
             "error": "",
             "overwrite": False,
+            "download_subtitles": False,
+            "subtitle_language": None,
+            "download_thumbnail": False,
             "item": QListWidgetItem(),
         }
 
     def test_queue_and_failed_jobs_survive_restart(self):
         first_window = self.make_window()
-        first_window.download_queue.extend(
-            [self.make_job(), self.make_job("Failed")]
-        )
+        queued_job = self.make_job()
+        failed_job = self.make_job("Failed")
+        failed_job["download_subtitles"] = True
+        failed_job["subtitle_language"] = "fr"
+        failed_job["download_thumbnail"] = True
+        first_window.download_queue.extend([queued_job, failed_job])
         for job in first_window.download_queue:
             first_window.queue_list.addItem(job["item"])
             first_window._update_queue_item(job)
@@ -80,6 +86,11 @@ class QueuePersistenceTests(unittest.TestCase):
             restored_window.download_queue[0]["option"]["estimated_size"],
             1024,
         )
+        self.assertFalse(restored_window.download_queue[0]["download_subtitles"])
+        self.assertFalse(restored_window.download_queue[0]["download_thumbnail"])
+        self.assertTrue(restored_window.download_queue[1]["download_subtitles"])
+        self.assertEqual(restored_window.download_queue[1]["subtitle_language"], "fr")
+        self.assertTrue(restored_window.download_queue[1]["download_thumbnail"])
         self.assertTrue(restored_window.retry_failed_button.isEnabled())
         restored_window.close()
 
@@ -241,6 +252,22 @@ class QueuePersistenceTests(unittest.TestCase):
                 self.assertTrue(window._validate_download_destination(job))
 
             self.assertTrue(os.path.isdir(destination))
+        window.close()
+
+    def test_subtitle_language_controls_follow_available_metadata(self):
+        window = self.make_window()
+
+        window._set_subtitle_languages(["fr", "en"])
+        self.assertTrue(window.subtitles_checkbox.isEnabled())
+        self.assertEqual(window.subtitle_language_combobox.currentData(), "en")
+        self.assertFalse(window.subtitle_language_combobox.isEnabled())
+
+        window.subtitles_checkbox.setChecked(True)
+        self.assertTrue(window.subtitle_language_combobox.isEnabled())
+
+        window._set_subtitle_languages([])
+        self.assertFalse(window.subtitles_checkbox.isEnabled())
+        self.assertFalse(window.subtitle_language_combobox.isEnabled())
         window.close()
 
 

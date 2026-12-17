@@ -267,11 +267,22 @@ def get_video_info(url, cookies_browser=None):
                 ),
             }
 
+        subtitle_languages = set()
+        for field in ("subtitles", "automatic_captions"):
+            subtitle_data = info.get(field)
+            if isinstance(subtitle_data, dict):
+                subtitle_languages.update(
+                    language
+                    for language in subtitle_data
+                    if isinstance(language, str)
+                )
+
         return {
             "success": True,
             "title": info.get("title") or "Untitled video",
             "id": info.get("id") or "",
             "thumbnail_url": info.get("thumbnail"),
+            "subtitle_languages": sorted(subtitle_languages),
             "video_options": {
                 "best": best_video_options,
                 "mp4": mp4_video_options,

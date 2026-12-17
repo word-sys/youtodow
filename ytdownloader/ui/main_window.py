@@ -98,6 +98,16 @@ class MainWindow(QMainWindow):
         self.filename_template_input.setToolTip(
             "Available fields: {title} and {id}. The media extension is added automatically."
         )
+        self.subtitles_checkbox = QCheckBox("Download subtitles")
+        self.subtitles_checkbox.setToolTip(
+            "Downloads subtitles in the selected language, including auto-generated "
+            "captions when available. VTT is preferred."
+        )
+        self.subtitles_checkbox.setEnabled(False)
+        self.subtitle_language_combobox = QComboBox()
+        self.subtitle_language_combobox.addItem("--- Fetch video first ---")
+        self.subtitle_language_combobox.setEnabled(False)
+        self.thumbnail_checkbox = QCheckBox("Download thumbnail")
 
         self.format_label = QLabel("Format:")
         self.format_combobox = QComboBox()
@@ -159,6 +169,12 @@ class MainWindow(QMainWindow):
         filename_layout.addWidget(self.filename_template_label)
         filename_layout.addWidget(self.filename_template_input, 1)
         self.main_layout.addLayout(filename_layout)
+        extras_layout = QHBoxLayout()
+        extras_layout.addWidget(self.subtitles_checkbox)
+        extras_layout.addWidget(QLabel("Language:"))
+        extras_layout.addWidget(self.subtitle_language_combobox, 1)
+        extras_layout.addWidget(self.thumbnail_checkbox)
+        self.main_layout.addLayout(extras_layout)
         self.main_layout.addSpacing(15)
 
         options_layout = QHBoxLayout()
@@ -198,6 +214,9 @@ class MainWindow(QMainWindow):
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
         self.quality_combobox.currentIndexChanged.connect(self._update_ffmpeg_status)
+        self.subtitles_checkbox.toggled.connect(
+            self._on_subtitles_toggled
+        )
         self.format_combobox.activated.connect(self._save_format_preference)
         self.quality_combobox.activated.connect(self._save_quality_preference)
         self.filename_template_input.textChanged.connect(self._save_filename_template)
@@ -249,6 +268,9 @@ class MainWindow(QMainWindow):
             "eta": job["eta"],
             "error": job["error"],
             "overwrite": job["overwrite"],
+            "download_subtitles": job.get("download_subtitles", False),
+            "subtitle_language": job.get("subtitle_language"),
+            "download_thumbnail": job.get("download_thumbnail", False),
         }
 
     def _persist_queue(self):
@@ -301,6 +323,9 @@ class MainWindow(QMainWindow):
             option = saved_job.get("option")
             status = saved_job.get("status")
             browser = saved_job.get("cookies_browser")
+            download_subtitles = saved_job.get("download_subtitles", False)
+            subtitle_language = saved_job.get("subtitle_language")
+            download_thumbnail = saved_job.get("download_thumbnail", False)
             if (
                 not all(
                     isinstance(saved_job.get(key), str) and saved_job[key]
@@ -323,6 +348,16 @@ class MainWindow(QMainWindow):
                     and (not isinstance(browser, str) or browser not in browsers)
                 )
                 or not isinstance(saved_job.get("overwrite"), bool)
+                or not isinstance(download_subtitles, bool)
+                or not isinstance(download_thumbnail, bool)
+                or (
+                    subtitle_language is not None
+                    and (
+                        not isinstance(subtitle_language, str)
+                        or not subtitle_language
+                    )
+                )
+                or (download_subtitles and subtitle_language is None)
             ):
                 invalid_entries = True
                 continue
@@ -390,6 +425,9 @@ class MainWindow(QMainWindow):
                 "eta": "",
                 "error": error if isinstance(error, str) else "",
                 "overwrite": saved_job["overwrite"],
+                "download_subtitles": download_subtitles,
+                "subtitle_language": subtitle_language,
+                "download_thumbnail": download_thumbnail,
                 "item": QListWidgetItem(),
             }
             self.download_queue.append(job)
@@ -430,6 +468,44 @@ class MainWindow(QMainWindow):
     def _save_filename_template(self, template):
         self.settings.setValue("filename_template", template)
 
+    def _set_subtitle_languages(self, languages):
+        preferred_language = self.subtitle_language_combobox.currentData()
+        languages = sorted(
+            {
+                language
+                for language in (languages or [])
+                if isinstance(language, str) and language
+            }
+        )
+        self.subtitle_language_combobox.clear()
+        if not languages:
+            self.subtitle_language_combobox.addItem(
+                "--- No subtitles available ---",
+                None,
+            )
+            self.subtitles_checkbox.setEnabled(False)
+            self.subtitle_language_combobox.setEnabled(False)
+            return
+
+        for language in languages:
+            self.subtitle_language_combobox.addItem(language, language)
+        selected_language = preferred_language if preferred_language in languages else (
+            "en" if "en" in languages else languages[0]
+        )
+        self.subtitle_language_combobox.setCurrentIndex(
+            self.subtitle_language_combobox.findData(selected_language)
+        )
+        self.subtitles_checkbox.setEnabled(True)
+        self.subtitle_language_combobox.setEnabled(
+            self.subtitles_checkbox.isChecked()
+        )
+
+    def _on_subtitles_toggled(self, checked):
+        self.subtitle_language_combobox.setEnabled(
+            checked
+            and self.subtitle_language_combobox.currentData() is not None
+        )
+
     def on_url_changed(self, url):
         if self.current_url and url.strip() != self.current_url:
             self.current_url = ""
@@ -440,6 +516,7 @@ class MainWindow(QMainWindow):
             self.quality_combobox.clear()
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
+            self._set_subtitle_languages([])
             self._update_queue_controls()
 
     def _can_download(self):
@@ -478,6 +555,7 @@ class MainWindow(QMainWindow):
         self.current_url = url
         self.current_video_id = ""
         self.current_cookie_browser = self._selected_cookie_browser()
+        self._set_subtitle_languages([])
         self._set_ui_busy_state(True)
         if self.current_cookie_browser:
             self.statusBar().showMessage(
@@ -501,6 +579,7 @@ class MainWindow(QMainWindow):
     def on_info_ready(self, video_data):
         self.last_fetched_video_info = video_data
         self.current_video_id = video_data.get("id", "")
+        self._set_subtitle_languages(video_data.get("subtitle_languages", []))
         self.video_title_label.setText(video_data["title"])
         self.statusBar().showMessage("Video information loaded.")
         self.on_format_changed(self.format_combobox.currentIndex())
@@ -511,6 +590,7 @@ class MainWindow(QMainWindow):
         self.video_title_label.setText("Error fetching info.")
         self.last_fetched_video_info = None
         self.current_video_id = ""
+        self._set_subtitle_languages([])
         self.quality_combobox.clear()
         self.quality_combobox.addItem("--- Error ---")
         self.quality_combobox.setEnabled(False)
@@ -539,6 +619,7 @@ class MainWindow(QMainWindow):
         if not self.last_fetched_video_info:
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
+            self._set_subtitle_languages([])
             self._update_queue_controls()
             return
 
@@ -597,6 +678,7 @@ class MainWindow(QMainWindow):
             self.quality_combobox.clear()
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
+            self._set_subtitle_languages([])
         self._update_queue_controls()
 
     def on_add_to_queue_clicked(self):
@@ -642,6 +724,16 @@ class MainWindow(QMainWindow):
             "eta": "",
             "error": "",
             "overwrite": False,
+            "download_subtitles": (
+                self.subtitles_checkbox.isChecked()
+                and self.subtitle_language_combobox.currentData() is not None
+            ),
+            "subtitle_language": (
+                self.subtitle_language_combobox.currentData()
+                if self.subtitles_checkbox.isChecked()
+                else None
+            ),
+            "download_thumbnail": self.thumbnail_checkbox.isChecked(),
         }
         queue_item = QListWidgetItem()
         job["item"] = queue_item
@@ -816,6 +908,9 @@ class MainWindow(QMainWindow):
             job["filename"],
             cookies_browser=job["cookies_browser"],
             overwrite=job["overwrite"],
+            download_subtitles=job["download_subtitles"],
+            subtitle_language=job["subtitle_language"],
+            download_thumbnail=job["download_thumbnail"],
         )
         self.download_worker_thread.progress_updated.connect(self.on_download_progress)
         self.download_worker_thread.status_updated.connect(self.on_download_status)
