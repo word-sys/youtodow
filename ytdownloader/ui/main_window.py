@@ -7,6 +7,8 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -24,12 +26,15 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("YT Downloader")
-        self.setMinimumSize(QSize(700, 500))
+        self.setMinimumSize(QSize(700, 650))
 
         self.info_fetch_thread = None
         self.download_worker_thread = None
         self.last_fetched_video_info = None
         self.current_url = ""
+        self.download_queue = []
+        self.current_queue_item = None
+        self.queue_running = False
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -38,6 +43,7 @@ class MainWindow(QMainWindow):
         self._arrange_ui_elements()
         self._connect_signals()
         self.statusBar().showMessage("Ready. Enter a YouTube video URL.")
+        self._update_queue_controls()
 
     def _create_ui_elements(self):
         self.url_label = QLabel("YouTube URL:")
@@ -67,15 +73,19 @@ class MainWindow(QMainWindow):
         self.path_input.setReadOnly(True)
         self.browse_button = QPushButton("Browse...")
 
+        self.queue_label = QLabel("Download queue:")
+        self.queue_list = QListWidget()
+        self.queue_list.setMinimumHeight(120)
+        self.add_to_queue_button = QPushButton("Add to Queue")
+        self.start_queue_button = QPushButton("Start Queue")
+        self.cancel_current_button = QPushButton("Cancel Current")
+        self.retry_failed_button = QPushButton("Retry Failed")
+        self.start_queue_button.setEnabled(False)
+        self.cancel_current_button.setEnabled(False)
+        self.retry_failed_button.setEnabled(False)
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
-        self.download_button = QPushButton("Download")
-        self.download_button.setEnabled(False)
-        self.download_button.setFixedHeight(45)
-        self.download_button.setStyleSheet(
-            "font-size: 16px; padding: 8px 15px; background-color: #4CAF50; "
-            "color: white; border-radius: 5px;"
-        )
         self.setStatusBar(QStatusBar(self))
 
     def _arrange_ui_elements(self):
@@ -107,15 +117,27 @@ class MainWindow(QMainWindow):
         path_layout.addWidget(self.path_input, 1)
         path_layout.addWidget(self.browse_button)
         self.main_layout.addLayout(path_layout)
+
+        self.main_layout.addWidget(self.queue_label)
+        self.main_layout.addWidget(self.queue_list, 1)
+        queue_controls = QHBoxLayout()
+        queue_controls.addWidget(self.add_to_queue_button)
+        queue_controls.addWidget(self.start_queue_button)
+        queue_controls.addWidget(self.cancel_current_button)
+        queue_controls.addWidget(self.retry_failed_button)
+        self.main_layout.addLayout(queue_controls)
+
         self.main_layout.addStretch(1)
         self.main_layout.addWidget(self.progress_bar)
-        self.main_layout.addWidget(self.download_button)
 
     def _connect_signals(self):
         self.fetch_button.clicked.connect(self.on_fetch_info_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
-        self.download_button.clicked.connect(self.on_download_clicked)
+        self.add_to_queue_button.clicked.connect(self.on_add_to_queue_clicked)
+        self.start_queue_button.clicked.connect(self.on_start_queue_clicked)
+        self.cancel_current_button.clicked.connect(self.on_cancel_current_clicked)
+        self.retry_failed_button.clicked.connect(self.on_retry_failed_clicked)
         self.url_input.textChanged.connect(self.on_url_changed)
         self.url_input.returnPressed.connect(self.fetch_button.click)
 
@@ -127,13 +149,14 @@ class MainWindow(QMainWindow):
             self.quality_combobox.clear()
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
-            self.download_button.setEnabled(False)
+            self._update_queue_controls()
 
     def _can_download(self):
         return (
             self.last_fetched_video_info is not None
             and self.info_fetch_thread is None
             and self.download_worker_thread is None
+            and not self.queue_running
             and self.current_url == self.url_input.text().strip()
             and bool(self.path_input.text())
             and self.quality_combobox.isEnabled()
@@ -144,10 +167,13 @@ class MainWindow(QMainWindow):
         self.url_input.setEnabled(not busy)
         self.fetch_button.setEnabled(not busy)
         self.format_combobox.setEnabled(not busy)
-        self.quality_combobox.setEnabled(not busy and self.quality_combobox.count() > 0
-                                         and self.quality_combobox.currentData() is not None)
+        self.quality_combobox.setEnabled(
+            not busy
+            and self.quality_combobox.count() > 0
+            and self.quality_combobox.currentData() is not None
+        )
         self.browse_button.setEnabled(not busy)
-        self.download_button.setEnabled(not busy and self._can_download())
+        self.add_to_queue_button.setEnabled(not busy and self._can_download())
 
     def on_fetch_info_clicked(self):
         url = self.url_input.text().strip()
@@ -169,6 +195,7 @@ class MainWindow(QMainWindow):
         self.info_fetch_thread.error_occurred.connect(self.on_fetch_error)
         self.info_fetch_thread.finished.connect(self.on_fetch_worker_finished)
         self.info_fetch_thread.start()
+        self._update_queue_controls()
 
     def on_info_ready(self, video_data):
         self.last_fetched_video_info = video_data
@@ -188,6 +215,7 @@ class MainWindow(QMainWindow):
     def on_fetch_worker_finished(self):
         self.info_fetch_thread = None
         self._set_ui_busy_state(False)
+        self._update_queue_controls()
 
     def on_browse_clicked(self):
         current_path = self.path_input.text() or os.path.expanduser("~")
@@ -195,7 +223,7 @@ class MainWindow(QMainWindow):
         if directory:
             self.path_input.setText(directory)
             self.statusBar().showMessage(f"Download path: {directory}")
-            self.download_button.setEnabled(self._can_download())
+            self._update_queue_controls()
 
     def on_format_changed(self, index):
         del index
@@ -207,7 +235,7 @@ class MainWindow(QMainWindow):
         if not self.last_fetched_video_info:
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
-            self.download_button.setEnabled(False)
+            self._update_queue_controls()
             return
 
         if is_audio:
@@ -221,16 +249,16 @@ class MainWindow(QMainWindow):
             for option in options:
                 self.quality_combobox.addItem(option["label"], option)
             self.quality_combobox.setEnabled(True)
-        self.download_button.setEnabled(self._can_download())
+        self._update_queue_controls()
 
-    def on_download_clicked(self):
+    def on_add_to_queue_clicked(self):
         selected_option = self.quality_combobox.currentData()
-        if (
-            self.current_url != self.url_input.text().strip()
-            or not selected_option
-            or not self.path_input.text()
-        ):
-            QMessageBox.warning(self, "Download Error", "Fetch a video, select a format, and choose a folder.")
+        if not self._can_download() or not selected_option:
+            QMessageBox.warning(
+                self,
+                "Queue Error",
+                "Fetch a video, select a format, and choose a folder first.",
+            )
             return
 
         format_mode = self.format_combobox.currentData()
@@ -240,40 +268,178 @@ class MainWindow(QMainWindow):
             output_format = "AUDIO"
         else:
             output_format = "VIDEO"
-        filename_base = sanitize_filename(self.video_title_label.text())
-        self.progress_bar.setValue(0)
+
+        job = {
+            "url": self.current_url,
+            "option": selected_option,
+            "download_path": self.path_input.text(),
+            "output_format": output_format,
+            "filename": sanitize_filename(self.video_title_label.text()),
+            "quality": self.quality_combobox.currentText(),
+            "status": "Queued",
+            "progress": 0,
+            "speed": "",
+            "eta": "",
+            "error": "",
+        }
+        queue_item = QListWidgetItem()
+        job["item"] = queue_item
+        self.download_queue.append(job)
+        self.queue_list.addItem(queue_item)
+        self._update_queue_item(job)
+        self.statusBar().showMessage(f"Added '{job['filename']}' to the queue.")
+        self._update_queue_controls()
+
+    def on_start_queue_clicked(self):
+        if self.queue_running or self.info_fetch_thread is not None:
+            return
+        if not any(job["status"] == "Queued" for job in self.download_queue):
+            return
+
+        self.queue_running = True
         self._set_ui_busy_state(True)
+        self._update_queue_controls()
+        self._start_next_queue_item()
+
+    def _start_next_queue_item(self):
+        job = next(
+            (item for item in self.download_queue if item["status"] == "Queued"),
+            None,
+        )
+        if job is None:
+            self.current_queue_item = None
+            self.queue_running = False
+            self._set_ui_busy_state(False)
+            self._update_queue_controls()
+            self.statusBar().showMessage("Queue finished.")
+            return
+
+        self.current_queue_item = job
+        job["status"] = "Downloading"
+        job["progress"] = 0
+        job["speed"] = ""
+        job["eta"] = ""
+        self.progress_bar.setValue(0)
+        self._update_queue_item(job)
+        self._update_queue_controls()
 
         self.download_worker_thread = DownloadWorkerThread(
-            self.current_url,
-            selected_option,
-            self.path_input.text(),
-            output_format,
-            filename_base,
+            job["url"],
+            job["option"],
+            job["download_path"],
+            job["output_format"],
+            job["filename"],
         )
-        self.download_worker_thread.progress_updated.connect(self.progress_bar.setValue)
-        self.download_worker_thread.status_updated.connect(self.statusBar().showMessage)
+        self.download_worker_thread.progress_updated.connect(self.on_download_progress)
+        self.download_worker_thread.status_updated.connect(self.on_download_status)
         self.download_worker_thread.download_finished.connect(self.on_download_complete)
         self.download_worker_thread.error_occurred.connect(self.on_download_error)
+        self.download_worker_thread.download_cancelled.connect(self.on_download_cancelled)
         self.download_worker_thread.finished.connect(self.on_download_worker_finished)
         self.download_worker_thread.start()
+        self._update_queue_controls()
+
+    def on_cancel_current_clicked(self):
+        if not self.download_worker_thread or not self.current_queue_item:
+            return
+        self.current_queue_item["status"] = "Cancelling"
+        self.download_worker_thread.stop()
+        self._update_queue_item(self.current_queue_item)
+        self._update_queue_controls()
+
+    def on_retry_failed_clicked(self):
+        for job in self.download_queue:
+            if job["status"] == "Failed":
+                job["status"] = "Queued"
+                job["error"] = ""
+                job["progress"] = 0
+                self._update_queue_item(job)
+        self.statusBar().showMessage("Failed items are queued for retry.")
+        self._update_queue_controls()
+
+    def _update_queue_item(self, job):
+        details = [job["status"]]
+        if job["status"] in ("Downloading", "Processing"):
+            details.append(f"{job['progress']}%")
+            if job["speed"]:
+                details.append(job["speed"])
+            if job["eta"]:
+                details.append(f"ETA {job['eta']}")
+        job["item"].setText(
+            f"{job['filename']} | {job['quality']} | {' - '.join(details)}"
+        )
+        job["item"].setToolTip(job["error"])
+
+    def _update_queue_controls(self):
+        self.add_to_queue_button.setEnabled(
+            not self.queue_running and self._can_download()
+        )
+        has_queued = any(job["status"] == "Queued" for job in self.download_queue)
+        has_failed = any(job["status"] == "Failed" for job in self.download_queue)
+        self.start_queue_button.setEnabled(
+            not self.queue_running
+            and self.info_fetch_thread is None
+            and has_queued
+        )
+        self.cancel_current_button.setEnabled(
+            self.queue_running
+            and self.download_worker_thread is not None
+            and self.current_queue_item is not None
+            and self.current_queue_item["status"] == "Downloading"
+        )
+        self.retry_failed_button.setEnabled(not self.queue_running and has_failed)
+
+    def on_download_progress(self, percentage, speed, eta):
+        self.progress_bar.setValue(percentage)
+        if self.current_queue_item:
+            self.current_queue_item["progress"] = percentage
+            self.current_queue_item["speed"] = speed
+            self.current_queue_item["eta"] = eta
+            self._update_queue_item(self.current_queue_item)
+
+    def on_download_status(self, message):
+        self.statusBar().showMessage(message)
+        if (
+            self.current_queue_item
+            and "processing output" in message.lower()
+        ):
+            self.current_queue_item["status"] = "Processing"
+            self.current_queue_item["speed"] = ""
+            self.current_queue_item["eta"] = ""
+            self._update_queue_item(self.current_queue_item)
 
     def on_download_complete(self, filepath, original_title):
-        self.statusBar().showMessage(f"Saved to {filepath}")
-        QMessageBox.information(
-            self,
-            "Download Complete",
-            f"'{original_title}' downloaded successfully!\n\nLocation: {filepath}",
-        )
+        if self.current_queue_item:
+            self.current_queue_item["status"] = "Completed"
+            self.current_queue_item["progress"] = 100
+            self.current_queue_item["speed"] = ""
+            self.current_queue_item["eta"] = ""
+            self._update_queue_item(self.current_queue_item)
+        self.progress_bar.setValue(100)
+        self.statusBar().showMessage(f"Saved '{original_title}' to {filepath}")
 
     def on_download_error(self, error_message):
-        self.statusBar().showMessage(f"Failed: {error_message}")
-        QMessageBox.critical(self, "Download Error", error_message)
-        self.progress_bar.setValue(0)
+        if self.current_queue_item:
+            self.current_queue_item["status"] = "Failed"
+            self.current_queue_item["error"] = error_message
+            self._update_queue_item(self.current_queue_item)
+        self.statusBar().showMessage(error_message)
+        self._update_queue_controls()
+
+    def on_download_cancelled(self):
+        if self.current_queue_item:
+            self.current_queue_item["status"] = "Cancelled"
+            self._update_queue_item(self.current_queue_item)
+        self.statusBar().showMessage("Current download cancelled; queue will continue.")
+        self._update_queue_controls()
 
     def on_download_worker_finished(self):
         self.download_worker_thread = None
-        self._set_ui_busy_state(False)
+        if self.queue_running:
+            self._start_next_queue_item()
+        else:
+            self._set_ui_busy_state(False)
+            self._update_queue_controls()
 
     def closeEvent(self, event):
         for thread in (self.info_fetch_thread, self.download_worker_thread):

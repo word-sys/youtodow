@@ -4,6 +4,28 @@ import yt_dlp
 from PyQt6.QtCore import QThread, pyqtSignal
 
 
+def _format_speed(speed):
+    if not speed:
+        return ""
+    value = float(speed)
+    for unit in ("B/s", "KiB/s", "MiB/s", "GiB/s"):
+        if value < 1024 or unit == "GiB/s":
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return ""
+
+
+def _format_eta(seconds):
+    if seconds is None:
+        return ""
+    seconds = max(0, int(seconds))
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    if hours:
+        return f"{hours:d}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
 class InfoFetcherThread(QThread):
     info_ready = pyqtSignal(dict)
     error_occurred = pyqtSignal(str)
@@ -32,10 +54,11 @@ class InfoFetcherThread(QThread):
 
 
 class DownloadWorkerThread(QThread):
-    progress_updated = pyqtSignal(int)
+    progress_updated = pyqtSignal(int, str, str)
     status_updated = pyqtSignal(str)
     download_finished = pyqtSignal(str, str)
     error_occurred = pyqtSignal(str)
+    download_cancelled = pyqtSignal()
 
     def __init__(
         self,
@@ -53,9 +76,12 @@ class DownloadWorkerThread(QThread):
         self.output_format = output_format.upper()
         self.filename_base = filename_base
         self._is_running = True
+        self._cancel_observed = False
 
     def run(self):
         if not self._is_running:
+            self.status_updated.emit("Download cancelled.")
+            self.download_cancelled.emit()
             return
 
         output_template = os.path.join(
@@ -74,16 +100,24 @@ class DownloadWorkerThread(QThread):
 
         def progress_hook(progress):
             if not self._is_running:
+                self._cancel_observed = True
                 raise InterruptedError("Download cancelled by user.")
 
             if progress.get("status") == "downloading":
                 total = progress.get("total_bytes") or progress.get("total_bytes_estimate")
                 if total:
                     downloaded = progress.get("downloaded_bytes", 0)
-                    self.progress_updated.emit(min(95, int(downloaded * 95 / total)))
+                    percentage = min(95, int(downloaded * 95 / total))
+                else:
+                    percentage = 0
+                self.progress_updated.emit(
+                    percentage,
+                    _format_speed(progress.get("speed")),
+                    _format_eta(progress.get("eta")),
+                )
             elif progress.get("status") == "finished":
                 self.status_updated.emit("Download finished; processing output...")
-                self.progress_updated.emit(95)
+                self.progress_updated.emit(95, "", "")
 
         options = {
             "format": self.format_option["format"],
@@ -109,16 +143,22 @@ class DownloadWorkerThread(QThread):
             self.status_updated.emit(f"Downloading {self.filename_base}...")
             with yt_dlp.YoutubeDL(options) as downloader:
                 downloader.download([self.url])
-            if not self._is_running:
+            if self._cancel_observed:
                 self.status_updated.emit("Download cancelled.")
+                self.download_cancelled.emit()
                 return
 
-            self.progress_updated.emit(100)
+            self.progress_updated.emit(100, "", "")
             self.download_finished.emit(final_filepath, self.filename_base)
         except InterruptedError:
             self.status_updated.emit("Download cancelled.")
+            self.download_cancelled.emit()
         except Exception as error:
-            self.error_occurred.emit(f"Download failed: {error}")
+            if self._cancel_observed:
+                self.status_updated.emit("Download cancelled.")
+                self.download_cancelled.emit()
+            else:
+                self.error_occurred.emit(f"Download failed: {error}")
 
     def stop(self):
         self.status_updated.emit("Cancelling download...")

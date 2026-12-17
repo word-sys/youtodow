@@ -79,6 +79,69 @@ class DownloadWorkerTests(unittest.TestCase):
                 [(os.path.join(output_directory, "example.m4a"), "example")],
             )
 
+    def test_cancel_stops_download_and_reports_progress_metrics(self):
+        option = {"format": "audio-format", "extension": "m4a"}
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+
+        with tempfile.TemporaryDirectory() as output_directory:
+            worker = DownloadWorkerThread(
+                "https://example.test/video",
+                option,
+                output_directory,
+                "AUDIO",
+                "example",
+            )
+            progress = []
+            cancelled = []
+            errors = []
+            worker.progress_updated.connect(
+                lambda percentage, speed, eta: progress.append((percentage, speed, eta))
+            )
+            worker.download_cancelled.connect(lambda: cancelled.append(True))
+            worker.error_occurred.connect(errors.append)
+
+            def cancel_from_progress(urls):
+                progress_hook = youtube_dl.call_args.args[0]["progress_hooks"][0]
+                progress_hook(
+                    {
+                        "status": "downloading",
+                        "downloaded_bytes": 50,
+                        "total_bytes": 100,
+                        "speed": 1024,
+                        "eta": 5,
+                    }
+                )
+                worker.stop()
+                progress_hook({"status": "downloading"})
+
+            downloader.download.side_effect = cancel_from_progress
+            with patch(
+                "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+                return_value=downloader,
+            ) as youtube_dl:
+                worker.run()
+
+            self.assertEqual(progress, [(47, "1.0 KiB/s", "00:05")])
+            self.assertEqual(cancelled, [True])
+            self.assertEqual(errors, [])
+
+    def test_cancel_before_worker_starts_is_reported(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            "/tmp",
+            "AUDIO",
+            "example",
+        )
+        cancelled = []
+        worker.download_cancelled.connect(lambda: cancelled.append(True))
+
+        worker.stop()
+        worker.run()
+
+        self.assertEqual(cancelled, [True])
+
 
 if __name__ == "__main__":
     unittest.main()
