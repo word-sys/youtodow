@@ -52,7 +52,9 @@ class MainWindow(QMainWindow):
 
         self.format_label = QLabel("Format:")
         self.format_combobox = QComboBox()
-        self.format_combobox.addItems(["MP4 (Video)", "MP3 (Audio)"])
+        self.format_combobox.addItem("Best available video", "best")
+        self.format_combobox.addItem("MP4 compatible video", "mp4")
+        self.format_combobox.addItem("MP3 audio", "mp3")
         self.quality_label = QLabel("Video quality:")
         self.quality_combobox = QComboBox()
         self.quality_combobox.addItem("--- Fetch video first ---")
@@ -197,7 +199,8 @@ class MainWindow(QMainWindow):
     def on_format_changed(self, index):
         del index
         self.quality_combobox.clear()
-        is_audio = self.format_combobox.currentIndex() == 1
+        format_mode = self.format_combobox.currentData()
+        is_audio = format_mode == "mp3"
         self.quality_label.setText("Audio quality:" if is_audio else "Video quality:")
 
         if not self.last_fetched_video_info:
@@ -206,36 +209,37 @@ class MainWindow(QMainWindow):
             self.download_button.setEnabled(False)
             return
 
-        options = self.last_fetched_video_info[
-            "audio_options" if is_audio else "video_options"
-        ]
+        if is_audio:
+            options = self.last_fetched_video_info["audio_options"]
+        else:
+            options = self.last_fetched_video_info["video_options"][format_mode]
         if not options:
             self.quality_combobox.addItem("--- No compatible formats found ---")
             self.quality_combobox.setEnabled(False)
         else:
             for option in options:
-                self.quality_combobox.addItem(option["label"], option["format"])
+                self.quality_combobox.addItem(option["label"], option)
             self.quality_combobox.setEnabled(True)
         self.download_button.setEnabled(self._can_download())
 
     def on_download_clicked(self):
-        selected_format = self.quality_combobox.currentData()
+        selected_option = self.quality_combobox.currentData()
         if (
             self.current_url != self.url_input.text().strip()
-            or not selected_format
+            or not selected_option
             or not self.path_input.text()
         ):
             QMessageBox.warning(self, "Download Error", "Fetch a video, select a format, and choose a folder.")
             return
 
-        output_format = "MP3" if self.format_combobox.currentIndex() == 1 else "MP4"
+        output_format = "MP3" if self.format_combobox.currentData() == "mp3" else "VIDEO"
         filename_base = sanitize_filename(self.video_title_label.text())
         self.progress_bar.setValue(0)
         self._set_ui_busy_state(True)
 
         self.download_worker_thread = DownloadWorkerThread(
             self.current_url,
-            selected_format,
+            selected_option,
             self.path_input.text(),
             output_format,
             filename_base,

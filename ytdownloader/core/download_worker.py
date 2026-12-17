@@ -40,7 +40,7 @@ class DownloadWorkerThread(QThread):
     def __init__(
         self,
         url,
-        format_selector,
+        format_option,
         download_path,
         output_format,
         filename_base,
@@ -48,7 +48,7 @@ class DownloadWorkerThread(QThread):
     ):
         super().__init__(parent)
         self.url = url
-        self.format_selector = format_selector
+        self.format_option = format_option
         self.download_path = download_path
         self.output_format = output_format.upper()
         self.filename_base = filename_base
@@ -62,7 +62,11 @@ class DownloadWorkerThread(QThread):
             self.download_path,
             f"{self.filename_base}.%(ext)s",
         )
-        final_extension = "mp3" if self.output_format == "MP3" else "mp4"
+        final_extension = (
+            "mp3"
+            if self.output_format == "MP3"
+            else self.format_option["extension"]
+        )
         final_filepath = os.path.join(
             self.download_path,
             f"{self.filename_base}.{final_extension}",
@@ -82,16 +86,14 @@ class DownloadWorkerThread(QThread):
                 self.progress_updated.emit(95)
 
         options = {
-            "format": self.format_selector,
+            "format": self.format_option["format"],
             "outtmpl": output_template,
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
             "progress_hooks": [progress_hook],
         }
-        if self.output_format == "MP4":
-            options["merge_output_format"] = "mp4"
-        else:
+        if self.output_format == "MP3":
             options["postprocessors"] = [
                 {
                     "key": "FFmpegExtractAudio",
@@ -99,6 +101,8 @@ class DownloadWorkerThread(QThread):
                     "preferredquality": "0",
                 }
             ]
+        elif self.format_option.get("merge_output_format"):
+            options["merge_output_format"] = self.format_option["merge_output_format"]
 
         try:
             os.makedirs(self.download_path, exist_ok=True)

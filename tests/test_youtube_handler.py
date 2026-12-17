@@ -4,38 +4,91 @@ from ytdownloader.core.youtube_handler import _get_stream_options
 
 
 class StreamOptionTests(unittest.TestCase):
-    def test_video_options_are_highest_first_and_include_audio_for_adaptive_video(self):
+    def test_best_mode_offers_highest_resolution_and_keeps_source_codec(self):
+        info = {
+            "duration": 120,
+            "formats": [
+                {
+                    "format_id": "mp4-1080",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                    "vcodec": "avc1.64002a",
+                    "acodec": "none",
+                    "filesize": 400 * 1024**2,
+                },
+                {
+                    "format_id": "webm-2160",
+                    "ext": "webm",
+                    "height": 2160,
+                    "fps": 60,
+                    "vcodec": "vp09.00.51.08",
+                    "acodec": "none",
+                    "filesize": 1200 * 1024**2,
+                },
+                {
+                    "format_id": "m4a-audio",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "filesize": 20 * 1024**2,
+                },
+                {
+                    "format_id": "webm-audio",
+                    "ext": "webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 160,
+                    "filesize": 30 * 1024**2,
+                },
+            ],
+        }
+
+        best_options, mp4_options, _ = _get_stream_options(info)
+
+        self.assertIn("2160p (60 fps)", best_options[0]["label"])
+        self.assertIn("VP9 / WEBM", best_options[0]["label"])
+        self.assertIn("~1.2 GiB", best_options[0]["label"])
+        self.assertEqual(best_options[0]["format"], "webm-2160+bestaudio[ext=webm]")
+        self.assertEqual(best_options[0]["extension"], "webm")
+        self.assertEqual(best_options[0]["merge_output_format"], "webm")
+        self.assertEqual(len(mp4_options), 1)
+        self.assertIn("1080p", mp4_options[0]["label"])
+        self.assertEqual(mp4_options[0]["extension"], "mp4")
+        self.assertEqual(mp4_options[0]["merge_output_format"], "mp4")
+
+    def test_mp4_compatibility_excludes_non_h264_video(self):
         info = {
             "formats": [
                 {
-                    "format_id": "low",
-                    "ext": "mp4",
-                    "height": 360,
-                    "fps": 30,
-                    "vcodec": "avc1.42001e",
+                    "format_id": "vp9-video",
+                    "ext": "webm",
+                    "height": 2160,
+                    "vcodec": "vp9",
                     "acodec": "none",
-                    "tbr": 500,
                 },
                 {
-                    "format_id": "high",
+                    "format_id": "av1-mp4",
                     "ext": "mp4",
                     "height": 1080,
-                    "fps": 60,
-                    "vcodec": "avc1.64002a",
+                    "vcodec": "av01.0.08M.08",
                     "acodec": "none",
-                    "tbr": 4000,
+                },
+                {
+                    "format_id": "audio",
+                    "ext": "webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 160,
                 },
             ]
         }
 
-        video_options, _ = _get_stream_options(info)
+        best_options, mp4_options, _ = _get_stream_options(info)
 
-        self.assertIn("1080p (60 fps)", video_options[0]["label"])
-        self.assertEqual(
-            video_options[0]["format"],
-            "high+bestaudio[ext=m4a]/high+bestaudio",
-        )
-        self.assertIn("360p", video_options[1]["label"])
+        self.assertEqual(len(best_options), 2)
+        self.assertEqual(mp4_options, [])
 
     def test_audio_options_are_sorted_by_source_bitrate(self):
         info = {
@@ -57,28 +110,11 @@ class StreamOptionTests(unittest.TestCase):
             ]
         }
 
-        _, audio_options = _get_stream_options(info)
+        _, _, audio_options = _get_stream_options(info)
 
         self.assertEqual(audio_options[0]["format"], "high-audio")
         self.assertEqual(audio_options[1]["format"], "low-audio")
         self.assertIn("160 kbps", audio_options[0]["label"])
-
-    def test_non_mp4_video_formats_are_not_offered_as_mp4(self):
-        info = {
-            "formats": [
-                {
-                    "format_id": "webm-video",
-                    "ext": "webm",
-                    "height": 2160,
-                    "vcodec": "vp9",
-                    "acodec": "none",
-                }
-            ]
-        }
-
-        video_options, _ = _get_stream_options(info)
-
-        self.assertEqual(video_options, [])
 
 
 if __name__ == "__main__":
