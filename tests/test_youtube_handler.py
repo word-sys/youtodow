@@ -115,6 +115,7 @@ class StreamOptionTests(unittest.TestCase):
         self.assertEqual(audio_options[0]["format"], "high-audio")
         self.assertEqual(audio_options[1]["format"], "low-audio")
         self.assertIn("160 kbps", audio_options[0]["label"])
+        self.assertEqual(audio_options[0]["extension"], "webm")
 
 
 if __name__ == "__main__":

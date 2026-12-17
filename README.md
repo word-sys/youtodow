@@ -1,6 +1,6 @@
 # YT Downloader
 
-A small desktop app for downloading a single YouTube video or its audio. Choose best-available video formats, MP4-compatible video, or MP3 audio, then select a quality.
+A small desktop app for downloading a single YouTube video or its audio. Choose best-available video formats, MP4-compatible video, original audio, or MP3 audio, then select a quality.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ python main.py
 
 On Windows, activate the environment with `.venv\Scripts\activate` instead.
 
-Paste a video URL and fetch its available formats. **Best available video** lists the available codecs and containers, keeps the source container when it supports the best audio stream, and uses MKV when a fallback container is needed. **MP4 compatible video** offers H.264 MP4 formats. **MP3 audio** lists source audio bitrates and converts the selected stream to MP3. Options are ordered highest-first and include an estimated file size when format metadata permits.
+Paste a video URL and fetch its available formats. **Best available video** lists the available codecs and containers, keeps the source container when it supports the best audio stream, and uses MKV when a fallback container is needed. **MP4 compatible video** offers H.264 MP4 formats. **Original audio** downloads the selected M4A or Opus stream without re-encoding. **MP3 audio** converts the selected source stream to MP3. Options are ordered highest-first and include an estimated file size when format metadata permits.
 
 Audio bitrate describes the source stream; MP3 conversion cannot restore quality that was not present in the source.
 

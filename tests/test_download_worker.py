@@ -43,6 +43,42 @@ class DownloadWorkerTests(unittest.TestCase):
                 [(os.path.join(output_directory, "example.webm"), "example")],
             )
 
+    def test_original_audio_keeps_source_extension_without_postprocessing(self):
+        option = {
+            "format": "audio-format",
+            "extension": "m4a",
+        }
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+
+        with tempfile.TemporaryDirectory() as output_directory:
+            worker = DownloadWorkerThread(
+                "https://example.test/video",
+                option,
+                output_directory,
+                "AUDIO",
+                "example",
+            )
+            completed = []
+            worker.download_finished.connect(
+                lambda path, title: completed.append((path, title))
+            )
+
+            with patch(
+                "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+                return_value=downloader,
+            ) as youtube_dl:
+                worker.run()
+
+            options = youtube_dl.call_args.args[0]
+            self.assertEqual(options["format"], "audio-format")
+            self.assertNotIn("postprocessors", options)
+            self.assertNotIn("merge_output_format", options)
+            self.assertEqual(
+                completed,
+                [(os.path.join(output_directory, "example.m4a"), "example")],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

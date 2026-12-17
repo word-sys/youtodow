@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self.format_combobox = QComboBox()
         self.format_combobox.addItem("Best available video", "best")
         self.format_combobox.addItem("MP4 compatible video", "mp4")
+        self.format_combobox.addItem("Original audio", "audio")
         self.format_combobox.addItem("MP3 audio", "mp3")
         self.quality_label = QLabel("Video quality:")
         self.quality_combobox = QComboBox()
@@ -200,7 +201,7 @@ class MainWindow(QMainWindow):
         del index
         self.quality_combobox.clear()
         format_mode = self.format_combobox.currentData()
-        is_audio = format_mode == "mp3"
+        is_audio = format_mode in ("audio", "mp3")
         self.quality_label.setText("Audio quality:" if is_audio else "Video quality:")
 
         if not self.last_fetched_video_info:
@@ -232,7 +233,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Download Error", "Fetch a video, select a format, and choose a folder.")
             return
 
-        output_format = "MP3" if self.format_combobox.currentData() == "mp3" else "VIDEO"
+        format_mode = self.format_combobox.currentData()
+        if format_mode == "mp3":
+            output_format = "MP3"
+        elif format_mode == "audio":
+            output_format = "AUDIO"
+        else:
+            output_format = "VIDEO"
         filename_base = sanitize_filename(self.video_title_label.text())
         self.progress_bar.setValue(0)
         self._set_ui_busy_state(True)

@@ -199,6 +199,7 @@ def _get_stream_options(info):
             {
                 "label": f"{bitrate:g} kbps - {codec} / {extension.upper()}",
                 "format": media_format["format_id"],
+                "extension": extension,
             }
         )
 
