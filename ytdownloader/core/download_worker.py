@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 
 import yt_dlp
@@ -127,8 +128,52 @@ class DownloadWorkerThread(QThread):
             self.download_path,
             f"{self.filename_base}.{final_extension}",
         )
+        temporary_paths = set()
+
+        def cleanup_partial_files():
+            download_directory = os.path.abspath(self.download_path)
+            output_prefix = f"{self.filename_base}."
+            failures = []
+            for temporary_path in temporary_paths:
+                temporary_path = os.path.abspath(temporary_path)
+                if os.path.dirname(temporary_path) != download_directory:
+                    continue
+                basename = os.path.basename(temporary_path)
+                if not basename.startswith(output_prefix) or not (
+                    basename.endswith(".part")
+                    or re.search(r"\.part-Frag\d+$", basename)
+                ):
+                    continue
+                for path in (temporary_path, f"{temporary_path}.ytdl"):
+                    try:
+                        os.remove(path)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as error:
+                        failures.append(f"{path}: {error}")
+            return failures
+
+        def emit_cancelled():
+            failures = cleanup_partial_files()
+            self.status_updated.emit("Download cancelled.")
+            self.download_cancelled.emit()
+            if failures:
+                self.status_updated.emit(
+                    "Download cancelled, but partial-file cleanup failed: "
+                    + "; ".join(failures)
+                )
+
+        def emit_failed(message):
+            failures = cleanup_partial_files()
+            if failures:
+                message += "\nCould not remove partial files: " + "; ".join(failures)
+            self.error_occurred.emit(message)
 
         def progress_hook(progress):
+            temporary_path = progress.get("tmpfilename")
+            if isinstance(temporary_path, str):
+                temporary_paths.add(temporary_path)
+
             if not self._is_running:
                 self._cancel_observed = True
                 raise InterruptedError("Download cancelled by user.")
@@ -191,23 +236,22 @@ class DownloadWorkerThread(QThread):
             os.makedirs(self.download_path, exist_ok=True)
             self.status_updated.emit(f"Downloading {self.filename_base}...")
             with yt_dlp.YoutubeDL(options) as downloader:
-                downloader.download([self.url])
+                return_code = downloader.download([self.url])
+            if return_code != 0:
+                raise RuntimeError(f"yt-dlp reported download failure (code {return_code}).")
             if self._cancel_observed:
-                self.status_updated.emit("Download cancelled.")
-                self.download_cancelled.emit()
+                emit_cancelled()
                 return
 
             self.progress_updated.emit(100, "", "")
             self.download_finished.emit(final_filepath, self.filename_base)
         except InterruptedError:
-            self.status_updated.emit("Download cancelled.")
-            self.download_cancelled.emit()
+            emit_cancelled()
         except Exception as error:
             if self._cancel_observed:
-                self.status_updated.emit("Download cancelled.")
-                self.download_cancelled.emit()
+                emit_cancelled()
             else:
-                self.error_occurred.emit(f"Download failed: {error}")
+                emit_failed(f"Download failed: {error}")
 
     def stop(self):
         self.status_updated.emit("Cancelling download...")

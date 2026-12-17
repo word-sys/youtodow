@@ -106,6 +106,29 @@ class QueuePersistenceTests(unittest.TestCase):
         self.assertIn("invalid", window.statusBar().currentMessage())
         window.close()
 
+    def test_selected_retry_targets_only_selected_failed_items(self):
+        window = self.make_window()
+        jobs = [self.make_job("Failed"), self.make_job("Failed")]
+        for job in jobs:
+            window.download_queue.append(job)
+            window.queue_list.addItem(job["item"])
+            window._update_queue_item(job)
+
+        jobs[0]["item"].setSelected(True)
+        window._update_queue_controls()
+        self.assertTrue(window.retry_selected_button.isEnabled())
+        self.assertTrue(window.retry_failed_button.isEnabled())
+
+        window.on_retry_selected_clicked()
+        self.assertEqual(
+            [job["status"] for job in jobs],
+            ["Queued", "Failed"],
+        )
+
+        window.on_retry_failed_clicked()
+        self.assertEqual([job["status"] for job in jobs], ["Queued", "Queued"])
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

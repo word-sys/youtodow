@@ -89,11 +89,84 @@ class DownloadWorkerTests(unittest.TestCase):
                                     "postprocessor": postprocessor,
                                 }
                             )
+                            return 0
 
                         downloader.download.side_effect = run_postprocessor
                         worker.run()
 
                 self.assertIn(expected_status, statuses)
+
+    def test_failed_download_removes_its_partial_files_only(self):
+        option = {"format": "audio-format", "extension": "m4a"}
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+
+        with tempfile.TemporaryDirectory() as output_directory:
+            partial_path = os.path.join(output_directory, "example.m4a.part")
+            sidecar_path = f"{partial_path}.ytdl"
+            unrelated_path = os.path.join(output_directory, "other.m4a.part")
+            for path in (partial_path, sidecar_path, unrelated_path):
+                with open(path, "w") as partial_file:
+                    partial_file.write("partial")
+
+            worker = DownloadWorkerThread(
+                "https://example.test/video",
+                option,
+                output_directory,
+                "AUDIO",
+                "example",
+            )
+            errors = []
+            worker.error_occurred.connect(errors.append)
+
+            def fail_download(urls):
+                progress_hook = youtube_dl.call_args.args[0]["progress_hooks"][0]
+                progress_hook(
+                    {
+                        "status": "downloading",
+                        "filename": os.path.join(output_directory, "example.m4a"),
+                        "tmpfilename": partial_path,
+                    }
+                )
+                raise RuntimeError("network disconnected")
+
+            downloader.download.side_effect = fail_download
+            with patch(
+                "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+                return_value=downloader,
+            ) as youtube_dl:
+                worker.run()
+
+            self.assertEqual(len(errors), 1)
+            self.assertIn("network disconnected", errors[0])
+            self.assertFalse(os.path.exists(partial_path))
+            self.assertFalse(os.path.exists(sidecar_path))
+            self.assertTrue(os.path.exists(unrelated_path))
+
+    def test_nonzero_yt_dlp_return_is_reported_as_failure(self):
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 1
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {"format": "audio-format", "extension": "m4a"},
+            tempfile.gettempdir(),
+            "AUDIO",
+            "example",
+        )
+        errors = []
+        completed = []
+        worker.error_occurred.connect(errors.append)
+        worker.download_finished.connect(lambda *_: completed.append(True))
+
+        with patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ):
+            worker.run()
+
+        self.assertIn("failure (code 1)", errors[0])
+        self.assertEqual(completed, [])
 
     def test_video_output_uses_selected_container_and_merge_format(self):
         option = {
@@ -103,6 +176,7 @@ class DownloadWorkerTests(unittest.TestCase):
         }
         downloader = MagicMock()
         downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 0
 
         with tempfile.TemporaryDirectory() as output_directory:
             worker = DownloadWorkerThread(
@@ -140,6 +214,7 @@ class DownloadWorkerTests(unittest.TestCase):
         }
         downloader = MagicMock()
         downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 0
 
         with tempfile.TemporaryDirectory() as output_directory:
             worker = DownloadWorkerThread(
@@ -195,6 +270,11 @@ class DownloadWorkerTests(unittest.TestCase):
 
             def cancel_from_progress(urls):
                 progress_hook = youtube_dl.call_args.args[0]["progress_hooks"][0]
+                partial_path = os.path.join(output_directory, "example.m4a.part")
+                with open(partial_path, "w") as partial_file:
+                    partial_file.write("partial")
+                with open(f"{partial_path}.ytdl", "w") as sidecar_file:
+                    sidecar_file.write("{}")
                 progress_hook(
                     {
                         "status": "downloading",
@@ -202,10 +282,15 @@ class DownloadWorkerTests(unittest.TestCase):
                         "total_bytes": 100,
                         "speed": 1024,
                         "eta": 5,
+                        "tmpfilename": partial_path,
                     }
                 )
                 worker.stop()
-                progress_hook({"status": "downloading"})
+                progress_hook(
+                    {"status": "downloading", "tmpfilename": partial_path}
+                )
+                self.assertFalse(os.path.exists(partial_path))
+                self.assertFalse(os.path.exists(f"{partial_path}.ytdl"))
 
             downloader.download.side_effect = cancel_from_progress
             with patch(

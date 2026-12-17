@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QComboBox,
     QCheckBox,
+    QAbstractItemView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -118,13 +119,18 @@ class MainWindow(QMainWindow):
         self.queue_label = QLabel("Download queue:")
         self.queue_list = QListWidget()
         self.queue_list.setMinimumHeight(120)
+        self.queue_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.add_to_queue_button = QPushButton("Add to Queue")
         self.start_queue_button = QPushButton("Start Queue")
         self.cancel_current_button = QPushButton("Cancel Current")
-        self.retry_failed_button = QPushButton("Retry Failed")
+        self.retry_failed_button = QPushButton("Retry All Failed")
+        self.retry_selected_button = QPushButton("Retry Selected")
         self.start_queue_button.setEnabled(False)
         self.cancel_current_button.setEnabled(False)
         self.retry_failed_button.setEnabled(False)
+        self.retry_selected_button.setEnabled(False)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
@@ -178,6 +184,7 @@ class MainWindow(QMainWindow):
         queue_controls.addWidget(self.start_queue_button)
         queue_controls.addWidget(self.cancel_current_button)
         queue_controls.addWidget(self.retry_failed_button)
+        queue_controls.addWidget(self.retry_selected_button)
         self.main_layout.addLayout(queue_controls)
 
         self.main_layout.addStretch(1)
@@ -195,6 +202,8 @@ class MainWindow(QMainWindow):
         self.start_queue_button.clicked.connect(self.on_start_queue_clicked)
         self.cancel_current_button.clicked.connect(self.on_cancel_current_clicked)
         self.retry_failed_button.clicked.connect(self.on_retry_failed_clicked)
+        self.retry_selected_button.clicked.connect(self.on_retry_selected_clicked)
+        self.queue_list.itemSelectionChanged.connect(self._update_queue_controls)
         self.url_input.textChanged.connect(self.on_url_changed)
         self.cookies_checkbox.toggled.connect(self.on_cookie_settings_changed)
         self.browser_combobox.currentIndexChanged.connect(self.on_cookie_settings_changed)
@@ -749,13 +758,36 @@ class MainWindow(QMainWindow):
         self._update_queue_controls()
 
     def on_retry_failed_clicked(self):
-        for job in self.download_queue:
-            if job["status"] == "Failed":
-                job["status"] = "Queued"
-                job["error"] = ""
-                job["progress"] = 0
-                self._update_queue_item(job)
-        self.statusBar().showMessage("Failed items are queued for retry.")
+        failed_jobs = [job for job in self.download_queue if job["status"] == "Failed"]
+        self._queue_failed_jobs_for_retry(failed_jobs)
+
+    def on_retry_selected_clicked(self):
+        selected_items = self.queue_list.selectedItems()
+        failed_jobs = [
+            job
+            for job in self.download_queue
+            if job["status"] == "Failed" and job["item"] in selected_items
+        ]
+        self._queue_failed_jobs_for_retry(failed_jobs, selected=True)
+
+    def _queue_failed_jobs_for_retry(self, jobs, selected=False):
+        if not jobs:
+            return
+        for job in jobs:
+            job["status"] = "Queued"
+            job["error"] = ""
+            job["progress"] = 0
+            job["speed"] = ""
+            job["eta"] = ""
+            self._update_queue_item(job)
+        if selected:
+            self.statusBar().showMessage(
+                f"Queued {len(jobs)} selected failed item(s) for retry."
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Queued {len(jobs)} failed item(s) for retry."
+            )
         self._update_queue_controls()
 
     def _update_queue_item(self, job, persist=True):
@@ -779,6 +811,10 @@ class MainWindow(QMainWindow):
         )
         has_queued = any(job["status"] == "Queued" for job in self.download_queue)
         has_failed = any(job["status"] == "Failed" for job in self.download_queue)
+        has_selected_failed = any(
+            job["status"] == "Failed" and job["item"] in self.queue_list.selectedItems()
+            for job in self.download_queue
+        )
         self.start_queue_button.setEnabled(
             not self.queue_running
             and self.info_fetch_thread is None
@@ -791,6 +827,9 @@ class MainWindow(QMainWindow):
             and self.current_queue_item["status"] == "Downloading"
         )
         self.retry_failed_button.setEnabled(not self.queue_running and has_failed)
+        self.retry_selected_button.setEnabled(
+            not self.queue_running and has_selected_failed
+        )
 
     def on_download_progress(self, percentage, speed, eta):
         self.progress_bar.setValue(percentage)
