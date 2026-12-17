@@ -1,6 +1,7 @@
 # YTDownloaderPro/ytdownloader/utils/file_helper.py
 import re
 import os
+from string import Formatter
 
 def sanitize_filename(filename_str):
     """
@@ -43,6 +44,20 @@ def sanitize_filename(filename_str):
             sanitized = sanitized[:max_len]
 
     return sanitized
+
+
+def format_filename(template, title, video_id):
+    try:
+        for _, field_name, format_spec, conversion in Formatter().parse(template):
+            if field_name is not None and (
+                field_name not in {"title", "id"} or format_spec or conversion
+            ):
+                raise ValueError(f"Unsupported filename field: {field_name}")
+        formatted = template.format(title=title, id=video_id)
+    except (IndexError, KeyError, ValueError) as error:
+        raise ValueError(f"Invalid filename template: {error}") from error
+    return sanitize_filename(formatted)
+
 
 if __name__ == '__main__':
     test_names = [

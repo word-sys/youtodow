@@ -1,6 +1,6 @@
 import os
 
-from PyQt6.QtCore import QSize
+from PyQt6.QtCore import QSettings, QSize
 from PyQt6.QtWidgets import (
     QFileDialog,
     QComboBox,
@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.download_worker import DownloadWorkerThread, InfoFetcherThread
-from ..utils.file_helper import sanitize_filename
+from ..utils.file_helper import format_filename, sanitize_filename
 
 
 class MainWindow(QMainWindow):
@@ -33,10 +33,12 @@ class MainWindow(QMainWindow):
         self.download_worker_thread = None
         self.last_fetched_video_info = None
         self.current_url = ""
+        self.current_video_id = ""
         self.current_cookie_browser = None
         self.download_queue = []
         self.current_queue_item = None
         self.queue_running = False
+        self.settings = QSettings("word-sys", "YTDownloader")
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -44,6 +46,7 @@ class MainWindow(QMainWindow):
         self._create_ui_elements()
         self._arrange_ui_elements()
         self._connect_signals()
+        self._load_settings()
         self.statusBar().showMessage("Ready. Enter a YouTube video URL.")
         self._update_queue_controls()
 
@@ -75,6 +78,12 @@ class MainWindow(QMainWindow):
         self.video_title_label = QLabel("N/A")
         self.video_title_label.setStyleSheet("font-weight: bold; font-size: 14px;")
         self.video_title_label.setWordWrap(True)
+        self.filename_template_label = QLabel("Filename template:")
+        self.filename_template_input = QLineEdit("{title}")
+        self.filename_template_input.setPlaceholderText("{title} or {title} - {id}")
+        self.filename_template_input.setToolTip(
+            "Available fields: {title} and {id}. The media extension is added automatically."
+        )
 
         self.format_label = QLabel("Format:")
         self.format_combobox = QComboBox()
@@ -124,6 +133,10 @@ class MainWindow(QMainWindow):
 
         self.main_layout.addWidget(self.title_label_header)
         self.main_layout.addWidget(self.video_title_label)
+        filename_layout = QHBoxLayout()
+        filename_layout.addWidget(self.filename_template_label)
+        filename_layout.addWidget(self.filename_template_input, 1)
+        self.main_layout.addLayout(filename_layout)
         self.main_layout.addSpacing(15)
 
         options_layout = QHBoxLayout()
@@ -160,6 +173,9 @@ class MainWindow(QMainWindow):
         self.fetch_button.clicked.connect(self.on_fetch_info_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
+        self.format_combobox.activated.connect(self._save_format_preference)
+        self.quality_combobox.activated.connect(self._save_quality_preference)
+        self.filename_template_input.textChanged.connect(self._save_filename_template)
         self.add_to_queue_button.clicked.connect(self.on_add_to_queue_clicked)
         self.start_queue_button.clicked.connect(self.on_start_queue_clicked)
         self.cancel_current_button.clicked.connect(self.on_cancel_current_clicked)
@@ -169,9 +185,50 @@ class MainWindow(QMainWindow):
         self.browser_combobox.currentIndexChanged.connect(self.on_cookie_settings_changed)
         self.url_input.returnPressed.connect(self.fetch_button.click)
 
+    def _load_settings(self):
+        self.path_input.setText(self.settings.value("download_path", "", type=str))
+        self.filename_template_input.setText(
+            self.settings.value("filename_template", "{title}", type=str)
+        )
+        format_mode = self.settings.value("format_mode", "best", type=str)
+        format_index = self.format_combobox.findData(format_mode)
+        if format_index >= 0:
+            self.format_combobox.setCurrentIndex(format_index)
+
+    def _save_format_preference(self, *_):
+        format_mode = self.format_combobox.currentData()
+        if format_mode:
+            self.settings.setValue("format_mode", format_mode)
+
+    def _quality_key(self, option):
+        return option["label"].split(" (~", 1)[0]
+
+    def _save_quality_preference(self, index):
+        option = self.quality_combobox.itemData(index)
+        format_mode = self.format_combobox.currentData()
+        if isinstance(option, dict) and format_mode:
+            self.settings.setValue(
+                f"quality/{format_mode}",
+                self._quality_key(option),
+            )
+
+    def _restore_quality_preference(self, format_mode):
+        preferred = self.settings.value(f"quality/{format_mode}", "", type=str)
+        if not preferred:
+            return
+        for index in range(self.quality_combobox.count()):
+            option = self.quality_combobox.itemData(index)
+            if isinstance(option, dict) and self._quality_key(option) == preferred:
+                self.quality_combobox.setCurrentIndex(index)
+                return
+
+    def _save_filename_template(self, template):
+        self.settings.setValue("filename_template", template)
+
     def on_url_changed(self, url):
         if self.current_url and url.strip() != self.current_url:
             self.current_url = ""
+            self.current_video_id = ""
             self.last_fetched_video_info = None
             self.current_cookie_browser = None
             self.video_title_label.setText("N/A")
@@ -214,6 +271,7 @@ class MainWindow(QMainWindow):
             return
 
         self.current_url = url
+        self.current_video_id = ""
         self.current_cookie_browser = self._selected_cookie_browser()
         self._set_ui_busy_state(True)
         if self.current_cookie_browser:
@@ -237,6 +295,7 @@ class MainWindow(QMainWindow):
 
     def on_info_ready(self, video_data):
         self.last_fetched_video_info = video_data
+        self.current_video_id = video_data.get("id", "")
         self.video_title_label.setText(video_data["title"])
         self.statusBar().showMessage("Video information loaded.")
         self.on_format_changed(self.format_combobox.currentIndex())
@@ -246,6 +305,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Fetch Error", error_message)
         self.video_title_label.setText("Error fetching info.")
         self.last_fetched_video_info = None
+        self.current_video_id = ""
         self.quality_combobox.clear()
         self.quality_combobox.addItem("--- Error ---")
         self.quality_combobox.setEnabled(False)
@@ -260,6 +320,7 @@ class MainWindow(QMainWindow):
         directory = QFileDialog.getExistingDirectory(self, "Select Download Directory", current_path)
         if directory:
             self.path_input.setText(directory)
+            self.settings.setValue("download_path", directory)
             self.statusBar().showMessage(f"Download path: {directory}")
             self._update_queue_controls()
 
@@ -287,6 +348,7 @@ class MainWindow(QMainWindow):
             for option in options:
                 self.quality_combobox.addItem(option["label"], option)
             self.quality_combobox.setEnabled(True)
+            self._restore_quality_preference(format_mode)
         self._update_queue_controls()
 
     def _selected_cookie_browser(self):
@@ -306,6 +368,7 @@ class MainWindow(QMainWindow):
             and self.current_cookie_browser != self._selected_cookie_browser()
         ):
             self.current_url = ""
+            self.current_video_id = ""
             self.current_cookie_browser = None
             self.last_fetched_video_info = None
             self.video_title_label.setText("N/A")
@@ -332,19 +395,31 @@ class MainWindow(QMainWindow):
         else:
             output_format = "VIDEO"
 
+        try:
+            filename_base = format_filename(
+                self.filename_template_input.text(),
+                self.video_title_label.text(),
+                self.current_video_id,
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "Filename Template Error", str(error))
+            return
+
+        self._save_quality_preference(self.quality_combobox.currentIndex())
         job = {
             "url": self.current_url,
             "option": selected_option,
             "download_path": self.path_input.text(),
             "output_format": output_format,
             "cookies_browser": self.current_cookie_browser,
-            "filename": sanitize_filename(self.video_title_label.text()),
+            "filename": filename_base,
             "quality": self.quality_combobox.currentText(),
             "status": "Queued",
             "progress": 0,
             "speed": "",
             "eta": "",
             "error": "",
+            "overwrite": False,
         }
         queue_item = QListWidgetItem()
         job["item"] = queue_item
@@ -365,11 +440,84 @@ class MainWindow(QMainWindow):
         self._update_queue_controls()
         self._start_next_queue_item()
 
-    def _start_next_queue_item(self):
-        job = next(
-            (item for item in self.download_queue if item["status"] == "Queued"),
-            None,
+    def _potential_output_paths(self, job):
+        output_extension = (
+            "mp3"
+            if job["output_format"] == "MP3"
+            else job["option"]["extension"]
         )
+        extensions = [output_extension]
+        if job["output_format"] == "MP3" or job["option"].get("merge_output_format"):
+            for extension in job["option"].get("source_extensions", []):
+                if extension not in extensions:
+                    extensions.append(extension)
+        return [
+            os.path.join(job["download_path"], f"{job['filename']}.{extension}")
+            for extension in extensions
+        ]
+
+    def _resolve_existing_output(self, job):
+        existing_paths = [
+            path for path in self._potential_output_paths(job) if os.path.exists(path)
+        ]
+        if not existing_paths:
+            return True
+
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle("File already exists")
+        dialog.setText(
+            "This download may replace:\n" + "\n".join(existing_paths)
+        )
+        dialog.setInformativeText(
+            "Choose whether to overwrite these files, rename this download, or skip it."
+        )
+        overwrite_button = dialog.addButton(
+            "Overwrite",
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        rename_button = dialog.addButton(
+            "Rename",
+            QMessageBox.ButtonRole.ActionRole,
+        )
+        dialog.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(rename_button)
+        dialog.exec()
+
+        if dialog.clickedButton() is overwrite_button:
+            job["overwrite"] = True
+            return True
+        if dialog.clickedButton() is rename_button:
+            original_name = job["filename"]
+            suffix = 1
+            while True:
+                suffix_text = f" ({suffix})"
+                base_name = original_name[: 180 - len(suffix_text)].rstrip(". ")
+                candidate = sanitize_filename(f"{base_name}{suffix_text}")
+                job["filename"] = candidate
+                if not any(
+                    os.path.exists(path)
+                    for path in self._potential_output_paths(job)
+                ):
+                    self._update_queue_item(job)
+                    return True
+                suffix += 1
+
+        job["status"] = "Skipped"
+        self._update_queue_item(job)
+        return False
+
+    def _start_next_queue_item(self):
+        job = None
+        while job is None:
+            next_job = next(
+                (item for item in self.download_queue if item["status"] == "Queued"),
+                None,
+            )
+            if next_job is None:
+                break
+            if self._resolve_existing_output(next_job):
+                job = next_job
         if job is None:
             self.current_queue_item = None
             self.queue_running = False
@@ -394,6 +542,7 @@ class MainWindow(QMainWindow):
             job["output_format"],
             job["filename"],
             cookies_browser=job["cookies_browser"],
+            overwrite=job["overwrite"],
         )
         self.download_worker_thread.progress_updated.connect(self.on_download_progress)
         self.download_worker_thread.status_updated.connect(self.on_download_status)

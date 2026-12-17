@@ -26,6 +26,8 @@ Paste a video URL and fetch its available formats. **Best available video** list
 
 Add one or more selections to the download queue, then start the queue. The active item shows progress, speed, and ETA. **Cancel Current** stops the active transfer and continues with the remaining queue. Merging or MP3 conversion runs to completion once processing has started; failed items stay in the list and can be retried.
 
+The app remembers the download folder, format, filename template, and last compatible quality on this computer. The template supports `{title}` and `{id}`; the media extension is added automatically. If a target file already exists, choose **Overwrite**, **Rename**, or **Skip** before that item starts.
+
 Audio bitrate describes the source stream; MP3 conversion cannot restore quality that was not present in the source.
 
 FFmpeg is an optional system dependency: install it using your operating system's package manager and ensure the `ffmpeg` executable is on `PATH`. If it is unavailable, the app reports an error when a selected format needs merging or conversion.

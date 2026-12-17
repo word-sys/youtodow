@@ -69,6 +69,7 @@ class DownloadWorkerThread(QThread):
         output_format,
         filename_base,
         cookies_browser=None,
+        overwrite=False,
         parent=None,
     ):
         super().__init__(parent)
@@ -78,6 +79,7 @@ class DownloadWorkerThread(QThread):
         self.output_format = output_format.upper()
         self.filename_base = filename_base
         self.cookies_browser = cookies_browser
+        self.overwrite = overwrite
         self._is_running = True
         self._cancel_observed = False
 
@@ -128,6 +130,7 @@ class DownloadWorkerThread(QThread):
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
+            "overwrites": self.overwrite,
             "progress_hooks": [progress_hook],
         }
         if self.cookies_browser:

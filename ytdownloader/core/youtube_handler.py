@@ -116,6 +116,7 @@ def _get_stream_options(info):
             best_output_extension = extension
             best_merge_extension = None
             best_size = _estimated_size(media_format, duration)
+            best_source_extensions = [extension]
         else:
             matching_audio = max(
                 (
@@ -141,6 +142,10 @@ def _get_stream_options(info):
                 best_merge_extension = "mkv"
                 audio_selector = "bestaudio"
             best_selector = f"{format_id}+{audio_selector}"
+            best_source_extensions = [
+                extension,
+                audio_format.get("ext") or extension,
+            ]
             video_size = _estimated_size(media_format, duration)
             audio_size = _estimated_size(audio_format, duration)
             best_size = (
@@ -154,6 +159,7 @@ def _get_stream_options(info):
             "format": best_selector,
             "extension": best_output_extension,
             "merge_output_format": best_merge_extension,
+            "source_extensions": best_source_extensions,
             "sort": (height, fps, bitrate),
         }
         best_key = (height, fps, extension, video_codec)
@@ -169,10 +175,12 @@ def _get_stream_options(info):
                 continue
             mp4_selector = format_id
             mp4_size = _estimated_size(media_format, duration)
+            mp4_source_extensions = [extension]
         else:
             if not mp4_audio:
                 continue
             mp4_selector = f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio[ext=mp4]"
+            mp4_source_extensions = [extension, mp4_audio.get("ext") or "m4a"]
             video_size = _estimated_size(media_format, duration)
             audio_size = _estimated_size(mp4_audio, duration)
             mp4_size = (
@@ -186,6 +194,7 @@ def _get_stream_options(info):
             "format": mp4_selector,
             "extension": "mp4",
             "merge_output_format": "mp4" if not has_audio else None,
+            "source_extensions": mp4_source_extensions,
             "sort": (height, fps, bitrate),
         }
         mp4_key = (height, fps, video_codec)
@@ -217,6 +226,7 @@ def _get_stream_options(info):
                 "label": f"{bitrate:g} kbps - {codec} / {extension.upper()}",
                 "format": media_format["format_id"],
                 "extension": extension,
+                "source_extensions": [extension],
             }
         )
 
@@ -256,6 +266,7 @@ def get_video_info(url, cookies_browser=None):
         return {
             "success": True,
             "title": info.get("title") or "Untitled video",
+            "id": info.get("id") or "",
             "thumbnail_url": info.get("thumbnail"),
             "video_options": {
                 "best": best_video_options,
