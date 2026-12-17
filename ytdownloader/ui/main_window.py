@@ -54,6 +54,10 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self._load_settings()
         self.statusBar().showMessage("Ready. Enter a YouTube video URL.")
+        if self._restore_queue():
+            self.statusBar().showMessage(
+                "Some saved queue entries were invalid and could not be restored."
+            )
         self._update_queue_controls()
 
     def _create_ui_elements(self):
@@ -205,6 +209,161 @@ class MainWindow(QMainWindow):
         format_index = self.format_combobox.findData(format_mode)
         if format_index >= 0:
             self.format_combobox.setCurrentIndex(format_index)
+
+    def _serialize_queue_job(self, job):
+        option = job["option"]
+        return {
+            "url": job["url"],
+            "option": {
+                key: option[key]
+                for key in (
+                    "label",
+                    "format",
+                    "extension",
+                    "merge_output_format",
+                    "source_extensions",
+                )
+                if key in option
+            },
+            "download_path": job["download_path"],
+            "output_format": job["output_format"],
+            "cookies_browser": job["cookies_browser"],
+            "filename": job["filename"],
+            "quality": job["quality"],
+            "status": job["status"],
+            "progress": job["progress"],
+            "speed": job["speed"],
+            "eta": job["eta"],
+            "error": job["error"],
+            "overwrite": job["overwrite"],
+        }
+
+    def _persist_queue(self):
+        self.settings.setValue(
+            "download_queue",
+            [self._serialize_queue_job(job) for job in self.download_queue],
+        )
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.statusBar().showMessage(
+                "Could not save the download queue to application settings."
+            )
+
+    def _restore_queue(self):
+        saved_queue = self.settings.value("download_queue", [])
+        if not isinstance(saved_queue, (list, tuple)):
+            self.statusBar().showMessage(
+                "Saved download queue is invalid and could not be restored."
+            )
+            return True
+
+        invalid_entries = False
+        interrupted = False
+        valid_statuses = {
+            "Queued",
+            "Downloading",
+            "Merging",
+            "Converting",
+            "Cancelling",
+            "Completed",
+            "Failed",
+            "Cancelled",
+            "Skipped",
+        }
+        browsers = {
+            "firefox",
+            "chrome",
+            "chromium",
+            "edge",
+            "brave",
+            "opera",
+            "vivaldi",
+            "safari",
+        }
+        for saved_job in saved_queue:
+            if not isinstance(saved_job, dict):
+                invalid_entries = True
+                continue
+            option = saved_job.get("option")
+            status = saved_job.get("status")
+            browser = saved_job.get("cookies_browser")
+            if (
+                not all(
+                    isinstance(saved_job.get(key), str) and saved_job[key]
+                    for key in (
+                        "url",
+                        "download_path",
+                        "output_format",
+                        "filename",
+                        "quality",
+                    )
+                )
+                or saved_job.get("output_format") not in {"VIDEO", "AUDIO", "MP3"}
+                or not isinstance(option, dict)
+                or not isinstance(option.get("format"), str)
+                or not isinstance(option.get("extension"), str)
+                or not isinstance(status, str)
+                or status not in valid_statuses
+                or (
+                    browser is not None
+                    and (not isinstance(browser, str) or browser not in browsers)
+                )
+                or not isinstance(saved_job.get("overwrite"), bool)
+            ):
+                invalid_entries = True
+                continue
+
+            source_extensions = option.get("source_extensions", [])
+            if not isinstance(source_extensions, (list, tuple)) or not all(
+                isinstance(extension, str) for extension in source_extensions
+            ):
+                invalid_entries = True
+                continue
+
+            progress = saved_job.get("progress", 0)
+            if not isinstance(progress, int) or not 0 <= progress <= 100:
+                invalid_entries = True
+                continue
+
+            restored_status = status
+            error = saved_job.get("error", "")
+            if status in {"Downloading", "Merging", "Converting", "Cancelling"}:
+                restored_status = "Failed"
+                error = "Interrupted when the app closed. Retry this download to continue."
+                progress = 0
+                interrupted = True
+
+            restored_option = {
+                key: option[key]
+                for key in ("label", "format", "extension", "merge_output_format")
+                if isinstance(option.get(key), str)
+            }
+            if "label" not in restored_option:
+                restored_option["label"] = saved_job["quality"]
+            restored_option["source_extensions"] = list(source_extensions)
+            job = {
+                "url": saved_job["url"],
+                "option": restored_option,
+                "download_path": saved_job["download_path"],
+                "output_format": saved_job["output_format"],
+                "cookies_browser": browser,
+                "filename": saved_job["filename"],
+                "quality": saved_job["quality"],
+                "status": restored_status,
+                "progress": progress,
+                "speed": "",
+                "eta": "",
+                "error": error if isinstance(error, str) else "",
+                "overwrite": saved_job["overwrite"],
+                "item": QListWidgetItem(),
+            }
+            self.download_queue.append(job)
+            self.queue_list.addItem(job["item"])
+            self._update_queue_item(job, persist=False)
+
+        if interrupted:
+            self._persist_queue()
+        return invalid_entries
 
     def _save_format_preference(self, *_):
         format_mode = self.format_combobox.currentData()
@@ -599,7 +758,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Failed items are queued for retry.")
         self._update_queue_controls()
 
-    def _update_queue_item(self, job):
+    def _update_queue_item(self, job, persist=True):
         details = [job["status"]]
         if job["status"] in ("Downloading", "Merging", "Converting"):
             details.append(f"{job['progress']}%")
@@ -611,6 +770,8 @@ class MainWindow(QMainWindow):
             f"{job['filename']} | {job['quality']} | {' - '.join(details)}"
         )
         job["item"].setToolTip(job["error"])
+        if persist:
+            self._persist_queue()
 
     def _update_queue_controls(self):
         self.add_to_queue_button.setEnabled(
@@ -637,7 +798,7 @@ class MainWindow(QMainWindow):
             self.current_queue_item["progress"] = percentage
             self.current_queue_item["speed"] = speed
             self.current_queue_item["eta"] = eta
-            self._update_queue_item(self.current_queue_item)
+            self._update_queue_item(self.current_queue_item, persist=False)
 
     def on_download_status(self, message):
         self.statusBar().showMessage(message)
