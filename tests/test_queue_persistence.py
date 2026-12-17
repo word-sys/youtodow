@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QMimeData, QPointF, QSettings, Qt, QUrl
-from PyQt6.QtGui import QDropEvent
+from PyQt6.QtGui import QColor, QDropEvent, QPalette
 from PyQt6.QtWidgets import QApplication, QListWidgetItem, QMessageBox
 
 from ytdownloader.ui.main_window import MainWindow, UrlLineEdit
@@ -367,6 +367,89 @@ class QueuePersistenceTests(unittest.TestCase):
             window.content_scroll_area.horizontalScrollBarPolicy(),
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
         )
+        window.close()
+
+    def test_theme_defaults_to_system(self):
+        window = self.make_window()
+
+        self.assertEqual(window.theme_combobox.currentData(), "system")
+        window.close()
+
+    def test_theme_can_switch_between_light_and_dark_immediately(self):
+        window = self.make_window()
+        app = QApplication.instance()
+
+        window.theme_combobox.setCurrentIndex(
+            window.theme_combobox.findData("light")
+        )
+        self.assertIn("background: #f1f1f1", app.styleSheet())
+        self.assertEqual(self.settings.value("theme"), "light")
+
+        window.theme_combobox.setCurrentIndex(
+            window.theme_combobox.findData("dark")
+        )
+        self.assertIn("background: #191919", app.styleSheet())
+        self.assertIn("color: #ef817f", app.styleSheet())
+        self.assertIn("QMenu::item:selected", app.styleSheet())
+        self.assertEqual(self.settings.value("theme"), "dark")
+        window.close()
+
+    def test_system_theme_uses_the_current_application_palette(self):
+        window = self.make_window()
+        app = QApplication.instance()
+        original_palette = app.palette()
+        dark_palette = QPalette(original_palette)
+        dark_palette.setColor(QPalette.ColorRole.Window, QColor("#191919"))
+        window.theme_combobox.setCurrentIndex(window.theme_combobox.findData("system"))
+
+        try:
+            app.setPalette(dark_palette)
+            app.processEvents()
+            self.assertIn("background: #191919", app.styleSheet())
+            app.setPalette(original_palette)
+            app.processEvents()
+            system_is_dark = (
+                original_palette.color(QPalette.ColorRole.Window).lightness() < 128
+            )
+            expected_page = "#191919" if system_is_dark else "#f1f1f1"
+            self.assertIn(f"background: {expected_page}", app.styleSheet())
+        finally:
+            app.setPalette(original_palette)
+        window.close()
+
+    def test_theme_preference_is_restored_from_settings(self):
+        window = self.make_window()
+        window.theme_combobox.setCurrentIndex(
+            window.theme_combobox.findData("dark")
+        )
+        window.close()
+
+        restored_window = self.make_window()
+
+        self.assertEqual(restored_window.theme_combobox.currentData(), "dark")
+        self.assertIn(
+            "background: #191919",
+            QApplication.instance().styleSheet(),
+        )
+        restored_window.close()
+
+    def test_theme_can_change_without_interrupting_active_queue(self):
+        window = self.make_window()
+        job = self.make_job("Downloading")
+        window.download_queue.append(job)
+        window.queue_list.addItem(job["item"])
+        window.current_queue_item = job
+        window.queue_running = True
+        window._update_queue_item(job, persist=False)
+
+        window.theme_combobox.setCurrentIndex(
+            window.theme_combobox.findData("dark")
+        )
+
+        self.assertTrue(window.queue_running)
+        self.assertIs(window.current_queue_item, job)
+        self.assertEqual(job["status"], "Downloading")
+        self.assertIn("background: #191919", QApplication.instance().styleSheet())
         window.close()
 
     def test_custom_stream_selection_uses_exact_stream_ids_and_mkv_for_merge(self):

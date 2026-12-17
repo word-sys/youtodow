@@ -4,7 +4,7 @@ import shutil
 import tempfile
 from urllib.parse import urlsplit
 
-from PyQt6.QtCore import QSettings, QSize, Qt, QUrl
+from PyQt6.QtCore import QEvent, QSettings, QSize, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
@@ -114,10 +114,10 @@ class MainWindow(QMainWindow):
         self.main_layout.setContentsMargins(12, 12, 12, 12)
         self.main_layout.setSpacing(7)
         self._create_ui_elements()
-        self._apply_styles()
         self._arrange_ui_elements()
         self._connect_signals()
         self._load_settings()
+        self._apply_styles()
         self.statusBar().showMessage("Ready. Enter a YouTube video URL.")
         if self._restore_queue():
             self.statusBar().showMessage(
@@ -153,6 +153,18 @@ class MainWindow(QMainWindow):
         ):
             self.browser_combobox.addItem(label, browser)
         self.browser_combobox.setEnabled(False)
+        self.theme_label = QLabel("Theme:")
+        self.theme_label.setObjectName("fieldLabel")
+        self.theme_combobox = QComboBox()
+        for label, theme in (
+            ("System", "system"),
+            ("Light", "light"),
+            ("Dark", "dark"),
+        ):
+            self.theme_combobox.addItem(label, theme)
+        self.theme_combobox.setToolTip(
+            "Choose whether the app follows your system appearance or uses a fixed theme."
+        )
 
         self.title_label_header = QLabel("Video Title:")
         self.title_label_header.setObjectName("sectionLabel")
@@ -259,8 +271,10 @@ class MainWindow(QMainWindow):
         self.setStatusBar(QStatusBar(self))
 
     def _apply_styles(self):
-        dark = (
-            QApplication.palette()
+        selected_theme = self.theme_combobox.currentData()
+        dark = selected_theme == "dark" or (
+            selected_theme == "system"
+            and QApplication.palette()
             .color(QPalette.ColorRole.Window)
             .lightness()
             < 128
@@ -276,6 +290,7 @@ class MainWindow(QMainWindow):
                 "secondary": "#c7c7c7",
                 "muted": "#b0b0b0",
                 "accent": "#ac3231",
+                "accent_text": "#ef817f",
                 "accent_hover": "#c64a48",
                 "hover": "#414141",
             }
@@ -290,6 +305,7 @@ class MainWindow(QMainWindow):
                 "secondary": "#505050",
                 "muted": "#696969",
                 "accent": "#ac3231",
+                "accent_text": "#ac3231",
                 "accent_hover": "#8c2827",
                 "hover": "#ebebeb",
             }
@@ -328,6 +344,22 @@ class MainWindow(QMainWindow):
             QProgressBar::chunk { background: @accent@; }
             QStatusBar { color: @muted@; background: @muted_surface@; border-top: 1px solid @border@; }
             QToolTip { color: @text@; background: @surface@; border: 1px solid @border_dark@; }
+            QMenu, QMessageBox, QFileDialog {
+                color: @text@; background: @surface@;
+            }
+            QMenu { border: 1px solid @border@; padding: 4px; }
+            QMenu::item { padding: 5px 24px 5px 8px; }
+            QMenu::item:selected { color: @text@; background: @hover@; }
+            QScrollBar:vertical {
+                width: 12px; margin: 0; background: @muted_surface@;
+            }
+            QScrollBar::handle:vertical {
+                min-height: 24px; background: @border_dark@;
+            }
+            QScrollBar::handle:vertical:hover { background: @muted@; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0; border: 0;
+            }
             QGroupBox#sectionCard {
                 margin-top: 8px; padding: 14px 12px 12px;
                 color: @text@; background: @surface@;
@@ -335,18 +367,33 @@ class MainWindow(QMainWindow):
             }
             QGroupBox#sectionCard::title {
                 subcontrol-origin: margin; left: 10px; padding: 0 5px;
-                color: @accent@; background: @surface@;
+                color: @accent_text@; background: @surface@;
             }
             QToolButton {
-                color: @accent@; background: transparent; border: 0;
+                color: @accent_text@; background: transparent; border: 0;
                 padding: 4px 0; font-weight: 700; text-align: left;
             }
-            QToolButton:hover { color: @accent_hover@; }
+            QToolButton:hover { color: @accent_text_hover@; }
             QPushButton#queueAddButton { min-height: 32px; }
         """
         for name, value in colors.items():
             stylesheet = stylesheet.replace(f"@{name}@", value)
-        self.setStyleSheet(stylesheet)
+        stylesheet = stylesheet.replace(
+            "@accent_text_hover@",
+            "#ff9a97" if dark else colors["accent_hover"],
+        )
+        app = QApplication.instance()
+        if app.styleSheet() != stylesheet:
+            app.setStyleSheet(stylesheet)
+
+    def event(self, event):
+        if (
+            event.type() == QEvent.Type.ApplicationPaletteChange
+            and hasattr(self, "theme_combobox")
+            and self.theme_combobox.currentData() == "system"
+        ):
+            self._apply_styles()
+        return super().event(event)
 
     def _arrange_ui_elements(self):
         source_group = QGroupBox("1. Video source")
@@ -366,6 +413,8 @@ class MainWindow(QMainWindow):
         cookie_layout.addWidget(QLabel("Browser:"))
         cookie_layout.addWidget(self.browser_combobox)
         cookie_layout.addStretch(1)
+        cookie_layout.addWidget(self.theme_label)
+        cookie_layout.addWidget(self.theme_combobox)
         source_layout.addLayout(cookie_layout)
         self.main_layout.addWidget(source_group)
 
@@ -456,6 +505,7 @@ class MainWindow(QMainWindow):
         self.advanced_options_button.toggled.connect(
             self._toggle_advanced_options
         )
+        self.theme_combobox.currentIndexChanged.connect(self._on_theme_changed)
         self.fetch_button.clicked.connect(self.on_fetch_info_clicked)
         self.paste_url_button.clicked.connect(self.on_paste_url_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
@@ -496,6 +546,13 @@ class MainWindow(QMainWindow):
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
 
+    def _on_theme_changed(self, *_):
+        theme = self.theme_combobox.currentData()
+        if theme not in {"system", "light", "dark"}:
+            return
+        self.settings.setValue("theme", theme)
+        self._apply_styles()
+
     def _on_custom_audio_changed(self, *_):
         audio_option = self.custom_audio_combobox.currentData()
         if isinstance(audio_option, dict):
@@ -507,6 +564,11 @@ class MainWindow(QMainWindow):
 
     def _load_settings(self):
         self.path_input.setText(self.settings.value("download_path", "", type=str))
+        theme = self.settings.value("theme", "system", type=str)
+        theme_index = self.theme_combobox.findData(theme)
+        self.theme_combobox.setCurrentIndex(
+            theme_index if theme_index >= 0 else self.theme_combobox.findData("system")
+        )
         self.filename_template_input.setText(
             self.settings.value("filename_template", "{title}", type=str)
         )

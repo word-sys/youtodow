@@ -2,6 +2,8 @@
 
 A small desktop app for downloading a single YouTube video or its audio. Choose best-available video formats, MP4-compatible video, original audio, or MP3 audio, then select a quality.
 
+Choose **System**, **Light**, or **Dark** appearance from the theme selector; the choice is saved locally and can be changed while downloads continue.
+
 ## Requirements
 
 - Python 3.10 or newer
