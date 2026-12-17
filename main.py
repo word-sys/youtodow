@@ -1,6 +1,6 @@
 import sys
 from PyQt6.QtWidgets import QApplication
-from ytdownloader.ui.main_window import MainWindow # We'll create this next
+from ytdownloader.ui.main_window import MainWindow
 
 def run_app():
     app = QApplication(sys.argv)

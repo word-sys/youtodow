@@ -1,102 +1,91 @@
-# YTDownloaderPro/ytdownloader/core/youtube_handler.py
-from pytubefix import YouTube
-from pytubefix.exceptions import RegexMatchError, VideoUnavailable, PytubeFixError, AgeRestrictedError
+import yt_dlp
+
+
+def _format_label(video_format):
+    height = video_format.get("height")
+    resolution = f"{height}p" if height else video_format.get("format_note", "Unknown resolution")
+    fps = video_format.get("fps")
+    if fps and fps > 30:
+        resolution += f" ({fps:g} fps)"
+
+    codec = video_format.get("vcodec", "")
+    if codec.startswith("avc1"):
+        codec_name = "H.264"
+    elif codec.startswith("av01"):
+        codec_name = "AV1"
+    elif codec.startswith(("hev1", "hvc1")):
+        codec_name = "HEVC"
+    else:
+        codec_name = "MP4"
+
+    return f"{resolution} - {codec_name}"
+
+
+def _get_stream_options(info):
+    video_formats = {}
+    audio_formats = {}
+
+    for media_format in info.get("formats", []):
+        format_id = media_format.get("format_id")
+        if not format_id:
+            continue
+
+        extension = media_format.get("ext")
+        video_codec = media_format.get("vcodec")
+        audio_codec = media_format.get("acodec")
+
+        if extension == "mp4" and video_codec not in (None, "none"):
+            height = media_format.get("height") or 0
+            fps = media_format.get("fps") or 0
+            key = (height, fps)
+            option = {
+                "label": _format_label(media_format),
+                "format": (
+                    format_id
+                    if audio_codec not in (None, "none")
+                    else f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio"
+                ),
+                "sort": (height, fps, media_format.get("tbr") or 0),
+            }
+            if key not in video_formats or option["sort"] > video_formats[key]["sort"]:
+                video_formats[key] = option
+
+        if video_codec in (None, "none") and audio_codec not in (None, "none"):
+            bitrate = media_format.get("abr") or media_format.get("tbr")
+            if bitrate:
+                container = "M4A/AAC" if extension in ("m4a", "mp4") else "WebM/Opus"
+                key = (bitrate, container)
+                audio_formats[key] = {
+                    "label": f"{bitrate:g} kbps - {container}",
+                    "format": format_id,
+                    "sort": (bitrate, container),
+                }
+
+    videos = sorted(video_formats.values(), key=lambda option: option["sort"], reverse=True)
+    audios = sorted(audio_formats.values(), key=lambda option: option["sort"], reverse=True)
+    return (
+        [{"label": item["label"], "format": item["format"]} for item in videos],
+        [{"label": item["label"], "format": item["format"]} for item in audios],
+    )
+
 
 def get_video_info(url):
-    """
-    Fetches video information from a YouTube URL using pytubefix.
-
-    Returns:
-        dict: A dictionary containing video information or an error message.
-    """
     try:
-        yt = YouTube(url)
-        _ = yt.title # Access title to ensure metadata is loaded and video is accessible
+        with yt_dlp.YoutubeDL(
+            {"quiet": True, "no_warnings": True, "noplaylist": True}
+        ) as downloader:
+            info = downloader.extract_info(url, download=False)
 
-        video_info = {
+        video_options, audio_options = _get_stream_options(info)
+        if not video_options and not audio_options:
+            return {"success": False, "error": "No downloadable video or audio formats were found."}
+
+        return {
             "success": True,
-            "title": yt.title,
-            "thumbnail_url": yt.thumbnail_url,
-            "streams": {
-                "mp4": {
-                    "progressive": [],    # resolution strings (e.g., "720p")
-                    "adaptive_video": [], # resolution strings (e.g., "1080p (60fps)")
-                    "adaptive_audio": []  # abr strings (e.g., "128kbps") - for merging
-                },
-                "audio_only": [] # list of dicts: {'desc': 'opus (160kbps)', 'itag': 251}
-            },
-            "pytube_object": yt
+            "title": info.get("title") or "Untitled video",
+            "thumbnail_url": info.get("thumbnail"),
+            "video_options": video_options,
+            "audio_options": audio_options,
         }
-
-        # MP4: Progressive streams (video + audio combined)
-        for stream in yt.streams.filter(progressive=True, file_extension='mp4').order_by('resolution').desc():
-            if stream.resolution and stream.resolution not in video_info["streams"]["mp4"]["progressive"]:
-                 video_info["streams"]["mp4"]["progressive"].append(stream.resolution)
-
-        # MP4: Adaptive video-only streams
-        for stream in yt.streams.filter(adaptive=True, only_video=True, file_extension='mp4').order_by('resolution').desc():
-            res = stream.resolution
-            if hasattr(stream, 'is_hdr') and stream.is_hdr:
-                res += " HDR"
-            if hasattr(stream, 'fps') and stream.fps > 30: # Typically 50 or 60 fps
-                 res += f" ({stream.fps}fps)"
-            if res and res not in video_info["streams"]["mp4"]["adaptive_video"]:
-                video_info["streams"]["mp4"]["adaptive_video"].append(res)
-
-        # MP4: Adaptive audio-only streams (typically m4a, for merging with adaptive video)
-        for stream in yt.streams.filter(only_audio=True, file_extension='mp4').order_by('abr').desc():
-             if stream.abr and stream.abr not in video_info["streams"]["mp4"]["adaptive_audio"]:
-                video_info["streams"]["mp4"]["adaptive_audio"].append(stream.abr)
-
-        # Audio Only (for MP3 conversion target - e.g., webm/opus, m4a/aac)
-        # Store as a list of dicts: {'desc': 'opus (160kbps)', 'itag': 251}
-        temp_audio_descs_seen = set() # To avoid exact duplicate descriptions
-        for stream in yt.streams.filter(only_audio=True).order_by('abr').desc():
-            # Try to get a clean mime subtype (opus, aac, etc.)
-            mime_subtype = stream.mime_type.split('/')[-1] if stream.mime_type else "unknown"
-            desc = f"{mime_subtype} ({stream.abr if stream.abr else 'N/A'})"
-
-            if desc not in temp_audio_descs_seen:
-                video_info["streams"]["audio_only"].append({'desc': desc, 'itag': stream.itag})
-                temp_audio_descs_seen.add(desc)
-
-        return video_info
-
-    except RegexMatchError:
-        return {"success": False, "error": "Invalid YouTube URL format."}
-    except VideoUnavailable:
-        return {"success": False, "error": "Video is unavailable (private, deleted, or restricted)."}
-    except AgeRestrictedError:
-        return {"success": False, "error": "Video is age-restricted. This downloader may not support age-restricted content without login."}
-    except PytubeFixError as e:
-        return {"success": False, "error": f"A Pytubefix error occurred: {str(e)}"}
-    except Exception as e:
-        import traceback
-        print("------ UNEXPECTED ERROR IN YOUTUBE_HANDLER ------")
-        traceback.print_exc()
-        print("-------------------------------------------------")
-        return {"success": False, "error": f"An unexpected critical error occurred: {str(e)}"}
-
-
-if __name__ == '__main__':
-    urls_to_test = {
-        "Valid Public": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", # Rick Astley
-        "Valid Short": "https://youtu.be/jNQXAC9IVRw", # Me at the zoo
-        "Invalid Format": "htp://www.youtube.com/invalid",
-        "Unavailable Video": "https://www.youtube.com/watch?v=xxxxxxxxxxx", # Non-existent
-        # Add an age-restricted URL if you have one to test, e.g., some game trailers
-        # "Age Restricted": "https://www.youtube.com/watch?v=..."
-    }
-
-    for name, url in urls_to_test.items():
-        print(f"\n--- Testing {name} URL ({url}) ---")
-        info = get_video_info(url)
-        if info.get("success"):
-            print(f"Title: {info['title']}")
-            print(f"Thumbnail: {info['thumbnail_url']}")
-            print("MP4 Progressive Streams (res):", info["streams"]["mp4"]["progressive"])
-            print("MP4 Adaptive Video Streams (res):", info["streams"]["mp4"]["adaptive_video"])
-            print("MP4 Adaptive Audio Streams (abr, for merging):", info["streams"]["mp4"]["adaptive_audio"])
-            print("Audio Only Streams (for MP3):", info["streams"]["audio_only"])
-        else:
-            print(f"Error: {info.get('error', 'Unknown error structure')}")
+    except Exception as error:
+        return {"success": False, "error": f"Could not fetch video information: {error}"}
