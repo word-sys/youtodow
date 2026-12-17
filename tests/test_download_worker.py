@@ -348,6 +348,64 @@ class DownloadWorkerTests(unittest.TestCase):
                 [(os.path.join(output_directory, "example.webm"), "example")],
             )
 
+    def test_custom_stream_pair_is_passed_to_yt_dlp_without_selector_fallbacks(self):
+        option = {
+            "format": "video-1080+audio-160",
+            "extension": "mkv",
+            "merge_output_format": "mkv",
+            "source_extensions": ["webm", "m4a"],
+        }
+        downloader = MagicMock()
+        downloader.__enter__.return_value = downloader
+        downloader.download.return_value = 0
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            option,
+            tempfile.gettempdir(),
+            "VIDEO",
+            "example",
+        )
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=True,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL",
+            return_value=downloader,
+        ) as youtube_dl:
+            worker.run()
+
+        options = youtube_dl.call_args.args[0]
+        self.assertEqual(options["format"], "video-1080+audio-160")
+        self.assertEqual(options["merge_output_format"], "mkv")
+        self.assertNotIn("/", options["format"])
+
+    def test_custom_stream_merge_requires_ffmpeg(self):
+        worker = DownloadWorkerThread(
+            "https://example.test/video",
+            {
+                "format": "video-1080+audio-160",
+                "extension": "mkv",
+                "merge_output_format": "mkv",
+            },
+            tempfile.gettempdir(),
+            "VIDEO",
+            "example",
+        )
+        errors = []
+        worker.error_occurred.connect(errors.append)
+
+        with patch(
+            "ytdownloader.core.download_worker.ffmpeg_available",
+            return_value=False,
+        ), patch(
+            "ytdownloader.core.download_worker.yt_dlp.YoutubeDL"
+        ) as youtube_dl:
+            worker.run()
+
+        self.assertIn("merging separate video and audio streams", errors[0])
+        youtube_dl.assert_not_called()
+
     def test_original_audio_keeps_source_extension_without_postprocessing(self):
         option = {
             "format": "audio-format",

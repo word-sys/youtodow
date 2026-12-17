@@ -369,6 +369,188 @@ class QueuePersistenceTests(unittest.TestCase):
         )
         window.close()
 
+    def test_custom_stream_selection_uses_exact_stream_ids_and_mkv_for_merge(self):
+        window = self.make_window()
+        window.last_fetched_video_info = {
+            "custom_video_options": [
+                {
+                    "label": "1080p 60 fps · VP9 · WEBM · video only",
+                    "format": "video-1080",
+                    "extension": "webm",
+                    "has_audio": False,
+                    "video_codec": "vp9",
+                    "audio_codec": None,
+                    "estimated_size": 1000,
+                }
+            ],
+            "custom_audio_options": [
+                {
+                    "label": "160 kbps · OPUS · WEBM",
+                    "format": "audio-160",
+                    "extension": "webm",
+                    "audio_codec": "opus",
+                    "estimated_size": 100,
+                },
+                {
+                    "label": "128 kbps · AAC · M4A",
+                    "format": "audio-128",
+                    "extension": "m4a",
+                    "audio_codec": "aac",
+                    "estimated_size": 80,
+                },
+            ],
+        }
+        window.format_combobox.setCurrentIndex(
+            window.format_combobox.findData("custom")
+        )
+
+        window._save_quality_preference(window.quality_combobox.currentIndex())
+        self.assertTrue(window.custom_audio_combobox.isEnabled())
+        self.assertEqual(self.settings.value("quality/custom", ""), "")
+        self.assertEqual(
+            window._selected_download_option()["format"],
+            "video-1080+audio-160",
+        )
+        self.assertEqual(window._selected_download_option()["extension"], "mkv")
+
+        window.custom_audio_combobox.setCurrentIndex(1)
+        option = window._selected_download_option()
+        self.assertEqual(option["format"], "video-1080+audio-128")
+        self.assertEqual(option["merge_output_format"], "mkv")
+        self.assertEqual(option["source_extensions"], ["webm", "m4a"])
+        self.assertEqual(option["estimated_size"], 1080)
+        self.assertIn("MKV (streams copied)", option["label"])
+        window.close()
+
+    def test_adding_custom_streams_persists_exact_selection_in_queue(self):
+        window = self.make_window()
+        window.path_input.setText(tempfile.gettempdir())
+        window.url_input.setText("https://example.test/video")
+        window.current_url = "https://example.test/video"
+        window.current_video_id = "video-id"
+        window.video_title_label.setText("Example video")
+        window.last_fetched_video_info = {
+            "custom_video_options": [
+                {
+                    "label": "1080p · VP9 · WEBM · video only",
+                    "format": "video-1080",
+                    "extension": "webm",
+                    "has_audio": False,
+                    "video_codec": "vp9",
+                    "audio_codec": None,
+                    "estimated_size": 1000,
+                }
+            ],
+            "custom_audio_options": [
+                {
+                    "label": "160 kbps · OPUS · WEBM",
+                    "format": "audio-160",
+                    "extension": "webm",
+                    "audio_codec": "opus",
+                    "estimated_size": 100,
+                }
+            ],
+        }
+        window.format_combobox.setCurrentIndex(
+            window.format_combobox.findData("custom")
+        )
+
+        self.assertTrue(window._can_download())
+        window.on_add_to_queue_clicked()
+
+        job = window.download_queue[0]
+        self.assertEqual(job["option"]["format"], "video-1080+audio-160")
+        self.assertEqual(job["option"]["merge_output_format"], "mkv")
+        self.assertEqual(job["quality"], job["option"]["label"])
+        self.assertEqual(job["item"].toolTip(), job["quality"])
+        restored = window._serialize_queue_job(job)
+        self.assertEqual(restored["option"]["format"], "video-1080+audio-160")
+        self.assertEqual(restored["option"]["extension"], "mkv")
+        window.close()
+
+    def test_custom_muxed_video_uses_exact_format_without_audio_merge(self):
+        window = self.make_window()
+        window.last_fetched_video_info = {
+            "custom_video_options": [
+                {
+                    "label": "720p · H.264 · MP4 · audio: AAC",
+                    "format": "muxed-720",
+                    "extension": "mp4",
+                    "has_audio": True,
+                    "video_codec": "h264",
+                    "audio_codec": "aac",
+                    "estimated_size": 1000,
+                }
+            ],
+            "custom_audio_options": [],
+        }
+        window.format_combobox.setCurrentIndex(
+            window.format_combobox.findData("custom")
+        )
+
+        option = window._selected_download_option()
+        self.assertEqual(option["format"], "muxed-720")
+        self.assertEqual(option["extension"], "mp4")
+        self.assertIsNone(option["merge_output_format"])
+        self.assertFalse(window.custom_audio_combobox.isEnabled())
+        window.close()
+
+    def test_custom_video_only_stream_requires_an_available_audio_stream(self):
+        window = self.make_window()
+        window.last_fetched_video_info = {
+            "custom_video_options": [
+                {
+                    "label": "1080p · VP9 · WEBM · video only",
+                    "format": "video-only",
+                    "extension": "webm",
+                    "has_audio": False,
+                    "video_codec": "vp9",
+                    "audio_codec": None,
+                    "estimated_size": 1000,
+                }
+            ],
+            "custom_audio_options": [],
+        }
+        window.format_combobox.setCurrentIndex(
+            window.format_combobox.findData("custom")
+        )
+
+        self.assertFalse(window.custom_audio_combobox.isEnabled())
+        self.assertIsNone(window._selected_download_option())
+        window.close()
+
+    def test_changing_url_discards_stale_custom_stream_selection(self):
+        window = self.make_window()
+        window.current_url = "https://example.test/first"
+        window.url_input.setText(window.current_url)
+        window.last_fetched_video_info = {
+            "custom_video_options": [
+                {
+                    "label": "720p · H.264 · MP4 · audio: AAC",
+                    "format": "first-video",
+                    "extension": "mp4",
+                    "has_audio": True,
+                    "video_codec": "h264",
+                    "audio_codec": "aac",
+                    "estimated_size": 1000,
+                }
+            ],
+            "custom_audio_options": [],
+        }
+        window.format_combobox.setCurrentIndex(
+            window.format_combobox.findData("custom")
+        )
+        self.assertEqual(
+            window._selected_download_option()["format"],
+            "first-video",
+        )
+
+        window.url_input.setText("https://example.test/second")
+
+        self.assertFalse(window.quality_combobox.isEnabled())
+        self.assertIsNone(window._selected_download_option())
+        window.close()
+
     def test_url_field_accepts_dragged_web_links(self):
         url_input = UrlLineEdit()
         mime_data = QMimeData()

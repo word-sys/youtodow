@@ -193,6 +193,7 @@ class MainWindow(QMainWindow):
         self.format_combobox = QComboBox()
         self.format_combobox.addItem("Best available video", "best")
         self.format_combobox.addItem("MP4 compatible video", "mp4")
+        self.format_combobox.addItem("Custom streams (advanced)", "custom")
         self.format_combobox.addItem("Original audio", "audio")
         self.format_combobox.addItem("MP3 audio", "mp3")
         self.quality_label = QLabel("Video quality:")
@@ -200,6 +201,17 @@ class MainWindow(QMainWindow):
         self.quality_combobox = QComboBox()
         self.quality_combobox.addItem("--- Fetch video first ---")
         self.quality_combobox.setEnabled(False)
+        self.custom_audio_label = QLabel("Audio stream:")
+        self.custom_audio_label.setObjectName("fieldLabel")
+        self.custom_audio_combobox = QComboBox()
+        self.custom_audio_combobox.addItem("--- Select video stream first ---")
+        self.custom_audio_combobox.setEnabled(False)
+        self.custom_audio_combobox.setToolTip(
+            "Choose an exact audio stream. Separate audio and video streams are "
+            "copied into MKV without re-encoding."
+        )
+        self.custom_audio_label.hide()
+        self.custom_audio_combobox.hide()
         self.ffmpeg_status_label = QLabel()
         self.ffmpeg_status_label.setWordWrap(True)
         self.ffmpeg_status_label.hide()
@@ -379,6 +391,11 @@ class MainWindow(QMainWindow):
         options_layout.addLayout(quality_layout)
         settings_layout.addLayout(options_layout)
 
+        self.custom_audio_label.setVisible(False)
+        self.custom_audio_combobox.setVisible(False)
+        settings_layout.addWidget(self.custom_audio_label)
+        settings_layout.addWidget(self.custom_audio_combobox)
+
         path_layout = QHBoxLayout()
         path_layout.addWidget(self.path_label)
         path_layout.addWidget(self.path_input, 1)
@@ -443,9 +460,15 @@ class MainWindow(QMainWindow):
         self.paste_url_button.clicked.connect(self.on_paste_url_clicked)
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.format_combobox.currentIndexChanged.connect(self.on_format_changed)
+        self.quality_combobox.currentIndexChanged.connect(
+            self._update_custom_audio_options
+        )
         self.quality_combobox.currentIndexChanged.connect(self._update_ffmpeg_status)
         self.quality_combobox.currentIndexChanged.connect(self._update_thumbnail_option)
         self.quality_combobox.currentIndexChanged.connect(self._update_metadata_option)
+        self.custom_audio_combobox.currentIndexChanged.connect(
+            self._on_custom_audio_changed
+        )
         self.thumbnail_checkbox.toggled.connect(self._update_ffmpeg_status)
         self.metadata_checkbox.toggled.connect(self._update_ffmpeg_status)
         self.subtitles_checkbox.toggled.connect(
@@ -472,6 +495,15 @@ class MainWindow(QMainWindow):
         self.advanced_options_button.setArrowType(
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
+
+    def _on_custom_audio_changed(self, *_):
+        audio_option = self.custom_audio_combobox.currentData()
+        if isinstance(audio_option, dict):
+            self.custom_audio_combobox.setToolTip(audio_option["label"])
+        self._update_thumbnail_option()
+        self._update_metadata_option()
+        self._update_ffmpeg_status()
+        self._update_queue_controls()
 
     def _load_settings(self):
         self.path_input.setText(self.settings.value("download_path", "", type=str))
@@ -705,13 +737,19 @@ class MainWindow(QMainWindow):
     def _save_quality_preference(self, index):
         option = self.quality_combobox.itemData(index)
         format_mode = self.format_combobox.currentData()
-        if isinstance(option, dict) and format_mode:
+        if (
+            isinstance(option, dict)
+            and format_mode
+            and format_mode != "custom"
+        ):
             self.settings.setValue(
                 f"quality/{format_mode}",
                 self._quality_key(option),
             )
 
     def _restore_quality_preference(self, format_mode):
+        if format_mode == "custom":
+            return
         preferred = self.settings.value(f"quality/{format_mode}", "", type=str)
         if not preferred:
             return
@@ -787,6 +825,7 @@ class MainWindow(QMainWindow):
             self._update_queue_controls()
 
     def _can_download(self):
+        selected_option = self._selected_download_option()
         return (
             self.last_fetched_video_info is not None
             and self.info_fetch_thread is None
@@ -796,7 +835,7 @@ class MainWindow(QMainWindow):
             and self.current_cookie_browser == self._selected_cookie_browser()
             and bool(self.path_input.text())
             and self.quality_combobox.isEnabled()
-            and self.quality_combobox.currentData() is not None
+            and selected_option is not None
         )
 
     def _set_ui_busy_state(self, busy):
@@ -810,6 +849,7 @@ class MainWindow(QMainWindow):
             and self.quality_combobox.count() > 0
             and self.quality_combobox.currentData() is not None
         )
+        self._update_custom_audio_options()
         self.browse_button.setEnabled(not busy)
         self.add_to_queue_button.setEnabled(not busy and self._can_download())
 
@@ -881,16 +921,28 @@ class MainWindow(QMainWindow):
         self.quality_combobox.clear()
         format_mode = self.format_combobox.currentData()
         is_audio = format_mode in ("audio", "mp3")
-        self.quality_label.setText("Audio quality:" if is_audio else "Video quality:")
+        self.quality_label.setText(
+            "Audio quality:"
+            if is_audio
+            else "Video stream:"
+            if format_mode == "custom"
+            else "Video quality:"
+        )
+        is_custom = format_mode == "custom"
+        self.custom_audio_label.setVisible(is_custom)
+        self.custom_audio_combobox.setVisible(is_custom)
 
         if not self.last_fetched_video_info:
             self.quality_combobox.addItem("--- Fetch video first ---")
             self.quality_combobox.setEnabled(False)
+            self._update_custom_audio_options()
             self._set_subtitle_languages([])
             self._update_queue_controls()
             return
 
-        if is_audio:
+        if is_custom:
+            options = self.last_fetched_video_info.get("custom_video_options", [])
+        elif is_audio:
             options = self.last_fetched_video_info["audio_options"]
         else:
             options = self.last_fetched_video_info["video_options"][format_mode]
@@ -902,11 +954,99 @@ class MainWindow(QMainWindow):
                 self.quality_combobox.addItem(option["label"], option)
             self.quality_combobox.setEnabled(True)
             self._restore_quality_preference(format_mode)
+        self._update_custom_audio_options()
         self._update_ffmpeg_status()
         self._update_queue_controls()
 
+    def _selected_download_option(self):
+        selected_option = self.quality_combobox.currentData()
+        if not isinstance(selected_option, dict):
+            return None
+        if self.format_combobox.currentData() != "custom":
+            return selected_option
+
+        if selected_option.get("has_audio"):
+            return {
+                **selected_option,
+                "source_extensions": [selected_option["extension"]],
+                "merge_output_format": None,
+            }
+
+        audio_option = self.custom_audio_combobox.currentData()
+        if not isinstance(audio_option, dict):
+            return None
+
+        estimated_size = selected_option.get("estimated_size")
+        audio_size = audio_option.get("estimated_size")
+        if estimated_size is not None and audio_size is not None:
+            estimated_size += audio_size
+        else:
+            estimated_size = None
+
+        return {
+            "label": (
+                f"{selected_option['label']} + {audio_option['label']} "
+                "→ MKV (streams copied)"
+            ),
+            "format": f"{selected_option['format']}+{audio_option['format']}",
+            "extension": "mkv",
+            "merge_output_format": "mkv",
+            "source_extensions": [
+                selected_option["extension"],
+                audio_option["extension"],
+            ],
+            "estimated_size": estimated_size,
+        }
+
+    def _update_custom_audio_options(self, *_):
+        is_custom = self.format_combobox.currentData() == "custom"
+        self.custom_audio_label.setVisible(is_custom)
+        self.custom_audio_combobox.setVisible(is_custom)
+        self.custom_audio_combobox.blockSignals(True)
+        self.custom_audio_combobox.clear()
+
+        video_option = self.quality_combobox.currentData()
+        video_tooltip = ""
+        if is_custom and isinstance(video_option, dict):
+            video_tooltip = video_option.get("label", "")
+        self.quality_combobox.setToolTip(video_tooltip)
+        if not is_custom:
+            self.custom_audio_combobox.addItem("--- Not used ---")
+            self.custom_audio_combobox.setEnabled(False)
+            self.custom_audio_combobox.setToolTip("")
+        elif not isinstance(video_option, dict):
+            self.custom_audio_combobox.addItem("--- Select video stream first ---")
+            self.custom_audio_combobox.setEnabled(False)
+            self.custom_audio_combobox.setToolTip("")
+        elif video_option.get("has_audio"):
+            self.custom_audio_combobox.addItem("Audio included in video stream")
+            self.custom_audio_combobox.setEnabled(False)
+            self.custom_audio_combobox.setToolTip(video_option["label"])
+        else:
+            audio_options = (
+                self.last_fetched_video_info.get("custom_audio_options", [])
+                if self.last_fetched_video_info
+                else []
+            )
+            if audio_options:
+                for option in audio_options:
+                    self.custom_audio_combobox.addItem(option["label"], option)
+                self.custom_audio_combobox.setCurrentIndex(0)
+                self.custom_audio_combobox.setEnabled(
+                    self.quality_combobox.isEnabled() and not self.queue_running
+                )
+                self.custom_audio_combobox.setToolTip(
+                    self.custom_audio_combobox.currentData()["label"]
+                )
+            else:
+                self.custom_audio_combobox.addItem("--- No separate audio streams ---")
+                self.custom_audio_combobox.setEnabled(False)
+                self.custom_audio_combobox.setToolTip("")
+
+        self.custom_audio_combobox.blockSignals(False)
+
     def _update_ffmpeg_status(self, *_):
-        option = self.quality_combobox.currentData()
+        option = self._selected_download_option()
         format_mode = self.format_combobox.currentData()
         output_format = "MP3" if format_mode == "mp3" else "VIDEO"
         requirement = (
@@ -927,7 +1067,7 @@ class MainWindow(QMainWindow):
             self.ffmpeg_status_label.hide()
 
     def _update_thumbnail_option(self, *_):
-        option = self.quality_combobox.currentData()
+        option = self._selected_download_option()
         format_mode = self.format_combobox.currentData()
         output_format = "MP3" if format_mode == "mp3" else "VIDEO"
         supported = (
@@ -952,7 +1092,7 @@ class MainWindow(QMainWindow):
             )
 
     def _update_metadata_option(self, *_):
-        supported = isinstance(self.quality_combobox.currentData(), dict)
+        supported = self._selected_download_option() is not None
         if not supported and self.metadata_checkbox.isChecked():
             self.metadata_checkbox.setChecked(False)
         self.metadata_checkbox.setEnabled(supported)
@@ -985,12 +1125,12 @@ class MainWindow(QMainWindow):
         self._update_queue_controls()
 
     def on_add_to_queue_clicked(self):
-        selected_option = self.quality_combobox.currentData()
-        if not self._can_download() or not selected_option:
+        selected_option = self._selected_download_option()
+        if not self._can_download() or selected_option is None:
             QMessageBox.warning(
                 self,
                 "Queue Error",
-                "Fetch a video, select a format, and choose a folder first.",
+                "Fetch a video, choose a valid stream selection, and choose a folder first.",
             )
             return
 
@@ -1020,7 +1160,7 @@ class MainWindow(QMainWindow):
             "output_format": output_format,
             "cookies_browser": self.current_cookie_browser,
             "filename": filename_base,
-            "quality": self.quality_combobox.currentText(),
+            "quality": selected_option["label"],
             "status": "Queued",
             "progress": 0,
             "speed": "",
@@ -1323,7 +1463,10 @@ class MainWindow(QMainWindow):
         job["item"].setText(
             f"{job['filename']} | {job['quality']} | {' - '.join(details)}"
         )
-        job["item"].setToolTip(job["error"])
+        tooltip = job["quality"]
+        if job["error"]:
+            tooltip += f"\n\n{job['error']}"
+        job["item"].setToolTip(tooltip)
         if persist:
             self._persist_queue()
 

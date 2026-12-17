@@ -18,5 +18,6 @@ dist/
 htmlcov/
 
 *.log
+PLAN.md
 .DS_Store
 Thumbs.db

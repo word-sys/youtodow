@@ -1,7 +1,12 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from ytdownloader.core.youtube_handler import _format_error, _get_stream_options, get_video_info
+from ytdownloader.core.youtube_handler import (
+    _format_error,
+    _get_custom_stream_options,
+    _get_stream_options,
+    get_video_info,
+)
 
 
 class StreamOptionTests(unittest.TestCase):
@@ -59,6 +64,7 @@ class StreamOptionTests(unittest.TestCase):
         self.assertIn("1080p", mp4_options[0]["label"])
         self.assertEqual(mp4_options[0]["extension"], "mp4")
         self.assertEqual(mp4_options[0]["merge_output_format"], "mp4")
+        self.assertEqual(mp4_options[0]["format"], "mp4-1080+m4a-audio")
         self.assertEqual(mp4_options[0]["estimated_size"], 420 * 1024**2)
 
     def test_mp4_compatibility_excludes_non_h264_video(self):
@@ -109,6 +115,8 @@ class StreamOptionTests(unittest.TestCase):
                     "vcodec": "none",
                     "acodec": "opus",
                     "abr": 160,
+                    "language": "en",
+                    "audio_channels": 2,
                 },
             ]
         }
@@ -118,7 +126,79 @@ class StreamOptionTests(unittest.TestCase):
         self.assertEqual(audio_options[0]["format"], "high-audio")
         self.assertEqual(audio_options[1]["format"], "low-audio")
         self.assertIn("160 kbps", audio_options[0]["label"])
+        self.assertIn("en · 2 ch · ID high-audio", audio_options[0]["label"])
         self.assertEqual(audio_options[0]["extension"], "webm")
+
+    def test_custom_stream_options_preserve_available_format_ids_and_details(self):
+        info = {
+            "duration": 60,
+            "formats": [
+                {
+                    "format_id": "video-low",
+                    "ext": "mp4",
+                    "height": 720,
+                    "fps": 30,
+                    "vcodec": "avc1.64001f",
+                    "acodec": "none",
+                    "tbr": 1500,
+                    "filesize": 10 * 1024**2,
+                },
+                {
+                    "format_id": "audio-low",
+                    "ext": "m4a",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "abr": 128,
+                    "filesize": 2 * 1024**2,
+                },
+                {
+                    "format_id": "video-high",
+                    "ext": "webm",
+                    "height": 1080,
+                    "fps": 60,
+                    "vcodec": "vp09.00.40.08",
+                    "acodec": "none",
+                    "tbr": 4000,
+                },
+                {
+                    "format_id": "audio-high",
+                    "ext": "webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 160,
+                },
+                {
+                    "format_id": "audio-high-alt",
+                    "ext": "webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 160,
+                    "language": "en",
+                    "audio_channels": 2,
+                },
+            ],
+        }
+
+        video_options, audio_options = _get_custom_stream_options(info)
+
+        self.assertEqual(
+            [option["format"] for option in video_options],
+            ["video-high", "video-low"],
+        )
+        self.assertIn(
+            "1080p 60 fps · VP9 · WEBM · ID video-high · video only",
+            video_options[0]["label"],
+        )
+        self.assertEqual(
+            {option["format"] for option in audio_options},
+            {"audio-high", "audio-high-alt", "audio-low"},
+        )
+        self.assertIn(
+            "160 kbps · OPUS · WEBM · en · 2 ch · ID audio-high-alt",
+            audio_options[0]["label"],
+        )
+        self.assertIn("en · 2 ch", audio_options[0]["label"])
+        self.assertEqual(video_options[1]["estimated_size"], 10 * 1024**2)
 
 
 class BrowserCookieTests(unittest.TestCase):
@@ -151,6 +231,7 @@ class BrowserCookieTests(unittest.TestCase):
         self.assertTrue(options["ignore_no_formats_error"])
         self.assertTrue(result["success"])
         self.assertEqual(result["subtitle_languages"], ["en", "fr"])
+        self.assertEqual(result["custom_audio_options"][0]["format"], "audio")
 
     def test_bot_verification_message_is_readable(self):
         error = "\x1b[31mERROR: [youtube] Sign in to confirm you're not a bot\x1b[0m"

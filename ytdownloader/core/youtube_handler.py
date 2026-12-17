@@ -180,7 +180,7 @@ def _get_stream_options(info):
         else:
             if not mp4_audio:
                 continue
-            mp4_selector = f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio[ext=mp4]"
+            mp4_selector = f"{format_id}+{mp4_audio['format_id']}"
             mp4_source_extensions = [extension, mp4_audio.get("ext") or "m4a"]
             video_size = _estimated_size(media_format, duration)
             audio_size = _estimated_size(mp4_audio, duration)
@@ -216,18 +216,31 @@ def _get_stream_options(info):
     audio_options = []
     seen_audio = set()
     for media_format in sorted(audio_formats, key=audio_sort_key, reverse=True):
+        format_id = media_format.get("format_id")
         bitrate = media_format.get("abr") or media_format.get("tbr")
         extension = media_format.get("ext") or "unknown"
-        key = (bitrate, extension)
-        if not bitrate or key in seen_audio:
+        if not isinstance(format_id, str) or not format_id or format_id in seen_audio:
             continue
-        seen_audio.add(key)
+        seen_audio.add(format_id)
         codec = _codec_name(media_format.get("acodec"))
         audio_size = _estimated_size(media_format, duration)
+        details = []
+        language = media_format.get("language")
+        channels = media_format.get("audio_channels")
+        if language:
+            details.append(str(language))
+        if channels:
+            details.append(f"{channels:g} ch")
+        details.append(f"ID {format_id}")
         audio_options.append(
             {
-                "label": f"{bitrate:g} kbps - {codec} / {extension.upper()}",
-                "format": media_format["format_id"],
+                "label": (
+                    f"{bitrate:g} kbps - {codec} / {extension.upper()}"
+                    if bitrate
+                    else f"{codec} / {extension.upper()}"
+                )
+                + f" · {' · '.join(details)}",
+                "format": format_id,
                 "extension": extension,
                 "source_extensions": [extension],
                 "estimated_size": audio_size,
@@ -239,6 +252,110 @@ def _get_stream_options(info):
         public_options(mp4_video_formats),
         audio_options,
     )
+
+
+def _get_custom_stream_options(info):
+    duration = info.get("duration")
+    video_options = []
+    audio_options = []
+    seen_video_ids = set()
+    seen_audio_ids = set()
+
+    for media_format in info.get("formats", []):
+        format_id = media_format.get("format_id")
+        extension = media_format.get("ext") or "unknown"
+        video_codec = media_format.get("vcodec")
+        audio_codec = media_format.get("acodec")
+
+        if not isinstance(format_id, str) or not format_id:
+            continue
+
+        if video_codec not in (None, "none") and format_id not in seen_video_ids:
+            seen_video_ids.add(format_id)
+            height = media_format.get("height")
+            resolution = (
+                f"{height}p"
+                if height
+                else media_format.get("format_note", "Unknown resolution")
+            )
+            fps = media_format.get("fps")
+            if fps:
+                resolution += f" {fps:g} fps"
+            video_label = (
+                f"{resolution} · {_codec_name(video_codec)} · "
+                f"{extension.upper()} · ID {format_id}"
+            )
+            if audio_codec not in (None, "none"):
+                video_label += f" · audio: {_codec_name(audio_codec)}"
+            else:
+                video_label += " · video only"
+            size = _estimated_size(media_format, duration)
+            if size:
+                video_label += f" · {_format_size(size)}"
+            video_options.append(
+                {
+                    "label": video_label,
+                    "format": format_id,
+                    "extension": extension,
+                    "has_audio": audio_codec not in (None, "none"),
+                    "video_codec": video_codec,
+                    "audio_codec": audio_codec,
+                    "estimated_size": size,
+                    "sort": (
+                        media_format.get("height") or 0,
+                        media_format.get("fps") or 0,
+                        media_format.get("tbr") or 0,
+                        format_id,
+                    ),
+                }
+            )
+
+        if (
+            audio_codec not in (None, "none")
+            and video_codec in (None, "none")
+            and format_id not in seen_audio_ids
+        ):
+            seen_audio_ids.add(format_id)
+            bitrate = media_format.get("abr") or media_format.get("tbr")
+            audio_details = []
+            language = media_format.get("language")
+            channels = media_format.get("audio_channels")
+            if language:
+                audio_details.append(str(language))
+            if channels:
+                audio_details.append(f"{channels:g} ch")
+            audio_details.append(f"ID {format_id}")
+            details_text = f" · {' · '.join(audio_details)}"
+            audio_label = (
+                f"{bitrate:g} kbps · {_codec_name(audio_codec)} · "
+                f"{extension.upper()}{details_text}"
+                if bitrate
+                else f"{_codec_name(audio_codec)} · {extension.upper()}{details_text}"
+            )
+            size = _estimated_size(media_format, duration)
+            if size:
+                audio_label += f" · {_format_size(size)}"
+            audio_options.append(
+                {
+                    "label": audio_label,
+                    "format": format_id,
+                    "extension": extension,
+                    "audio_codec": audio_codec,
+                    "estimated_size": size,
+                    "bitrate": bitrate or 0,
+                }
+            )
+
+    audio_options.sort(
+        key=lambda option: (option["bitrate"], option["format"]),
+        reverse=True,
+    )
+    for option in audio_options:
+        del option["bitrate"]
+    video_options.sort(key=lambda option: option["sort"], reverse=True)
+    for option in video_options:
+        del option["sort"]
+    return video_options, audio_options
 
 
 def get_video_info(url, cookies_browser=None):
@@ -257,7 +374,8 @@ def get_video_info(url, cookies_browser=None):
             info = downloader.extract_info(url, download=False)
 
         best_video_options, mp4_video_options, audio_options = _get_stream_options(info)
-        if not best_video_options and not audio_options:
+        custom_video_options, custom_audio_options = _get_custom_stream_options(info)
+        if not custom_video_options and not audio_options:
             return {
                 "success": False,
                 "error": (
@@ -288,6 +406,8 @@ def get_video_info(url, cookies_browser=None):
                 "mp4": mp4_video_options,
             },
             "audio_options": audio_options,
+            "custom_video_options": custom_video_options,
+            "custom_audio_options": custom_audio_options,
         }
     except Exception as error:
         return {"success": False, "error": _format_error(error)}
