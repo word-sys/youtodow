@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=YouToDow
+Comment=Download videos and audio with YouToDow
+Exec=youtodow
+Icon=youtodow
+Terminal=false
+Categories=AudioVideo;
+StartupWMClass=YouToDow
